@@ -137,6 +137,19 @@ type Resource struct {
 	UID       string `json:"uid,omitempty"`
 }
 
+// ProviderResource identifies one external resource involved in a provider
+// mutation. These values remain ledger payload fields: they are deliberately
+// not added to Loki or Prometheus labels because account and resource IDs are
+// unbounded dimensions.
+type ProviderResource struct {
+	Provider   string `json:"provider"`
+	AccountID  string `json:"accountID,omitempty"`
+	Region     string `json:"region,omitempty"`
+	Kind       string `json:"kind"`
+	LogicalKey string `json:"logicalKey"`
+	ID         string `json:"id,omitempty"`
+}
+
 // Record is one audit entry.
 //
 // It carries no token material, presigned URL, storage credential, packet
@@ -153,6 +166,8 @@ type Record struct {
 
 	Actor    Actor    `json:"actor"`
 	Resource Resource `json:"resource"`
+
+	ProviderResources []ProviderResource `json:"providerResources,omitempty"`
 
 	RequestID string `json:"requestID,omitempty"`
 	StableKey string `json:"stableKey"`
@@ -180,6 +195,26 @@ func (r *Record) Validate() error {
 	}
 	if strings.TrimSpace(r.StableKey) == "" {
 		errs = append(errs, "stableKey is required")
+	}
+	if len(r.ProviderResources) > 64 {
+		errs = append(errs, "providerResources exceeds 64 entries")
+	}
+	for i, resource := range r.ProviderResources {
+		if resource.Provider != "AWSVPC" {
+			errs = append(errs, fmt.Sprintf("providerResources[%d].provider is not in the audit contract enum", i))
+		}
+		if !slices.Contains([]string{"TrafficMirrorFilter", "TrafficMirrorFilterRule", "TrafficMirrorSession"}, resource.Kind) {
+			errs = append(errs, fmt.Sprintf("providerResources[%d].kind is not in the audit contract enum", i))
+		}
+		if strings.TrimSpace(resource.LogicalKey) == "" {
+			errs = append(errs, fmt.Sprintf("providerResources[%d].logicalKey is required", i))
+		}
+		if resource.AccountID == "" || resource.Region == "" {
+			errs = append(errs, fmt.Sprintf("providerResources[%d] requires accountID and region", i))
+		}
+		if len(resource.LogicalKey) > 128 || len(resource.ID) > 128 {
+			errs = append(errs, fmt.Sprintf("providerResources[%d] identity exceeds 128 bytes", i))
+		}
 	}
 	if len(errs) > 0 {
 		return fmt.Errorf("invalid audit record: %s", strings.Join(errs, "; "))
@@ -212,6 +247,19 @@ func (r Record) Sanitized() Record {
 	out.Resource.Namespace = sanitize.String(r.Resource.Namespace)
 	out.Resource.Name = sanitize.String(r.Resource.Name)
 	out.Resource.UID = sanitize.String(r.Resource.UID)
+	if r.ProviderResources != nil {
+		out.ProviderResources = make([]ProviderResource, len(r.ProviderResources))
+		for i, resource := range r.ProviderResources {
+			out.ProviderResources[i] = ProviderResource{
+				Provider:   sanitize.String(resource.Provider),
+				AccountID:  sanitize.String(resource.AccountID),
+				Region:     sanitize.String(resource.Region),
+				Kind:       sanitize.String(resource.Kind),
+				LogicalKey: sanitize.String(resource.LogicalKey),
+				ID:         sanitize.String(resource.ID),
+			}
+		}
+	}
 	return out
 }
 

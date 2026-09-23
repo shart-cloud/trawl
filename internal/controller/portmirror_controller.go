@@ -68,6 +68,17 @@ type PortMirrorReconciler struct {
 	// Providers holds the device drivers this binary was built with.
 	Providers *fabric.Registry
 
+	// AWS is the typed cloud provider path. It is deliberately separate from
+	// the physical provider registry: AWS owns a resource graph and one-step
+	// plan, not a switch-wide Observe/Configure/Revert interface.
+	AWS AWSMirrorProvider
+
+	// AWSForRegion constructs an SDK-backed provider for one immutable
+	// PortMirror region. Tests normally inject AWS directly; production uses
+	// this factory so declarations in different regions never share a client
+	// configured for the wrong endpoint.
+	AWSForRegion func(string) AWSMirrorProvider
+
 	// Audit records device changes. Required: a controller that can change
 	// network hardware without leaving a record is the least auditable and
 	// most physically consequential thing in the installation.
@@ -102,6 +113,10 @@ func (r *PortMirrorReconciler) Reconcile(ctx context.Context, req ctrl.Request) 
 		// carries: the status claimed the opposite of what had happened.
 		return r.fail(ctx, &mirror, status.ReasonWrongNamespace,
 			fmt.Errorf("PortMirror is only honoured in %s", r.SystemNamespace))
+	}
+
+	if mirror.Spec.Provider == trawlv1alpha1.MirrorProviderAWSVPC {
+		return r.reconcileAWS(ctx, &mirror)
 	}
 
 	if !mirror.DeletionTimestamp.IsZero() {
@@ -328,7 +343,7 @@ func (r *PortMirrorReconciler) checkDeviceConflict(
 		if other.UID == mirror.UID || !other.DeletionTimestamp.IsZero() {
 			continue
 		}
-		if other.Spec.DeviceRef.Name != mirror.Spec.DeviceRef.Name {
+		if mirrorDeviceRefName(other.Spec.DeviceRef) != mirrorDeviceRefName(mirror.Spec.DeviceRef) {
 			continue
 		}
 		if !olderClaim(other, mirror) {
@@ -343,7 +358,7 @@ func (r *PortMirrorReconciler) checkDeviceConflict(
 		_, err := r.fail(ctx, mirror, status.ReasonDeviceConflict,
 			fmt.Errorf("PortMirror %s/%s already holds device %q; a device has one mirror target, "+
 				"so the older claim keeps it and this resource makes no device changes",
-				other.Namespace, other.Name, sanitize.String(other.Spec.DeviceRef.Name)))
+				other.Namespace, other.Name, sanitize.String(mirrorDeviceRefName(other.Spec.DeviceRef))))
 		return true, err
 	}
 	return false, nil
@@ -366,7 +381,7 @@ func olderClaim(other, mine metav1.Object) bool {
 // device resolves the credential Secret into a fabric.Device.
 func (r *PortMirrorReconciler) device(ctx context.Context, mirror *trawlv1alpha1.PortMirror) (fabric.Device, error) {
 	var secret corev1.Secret
-	key := client.ObjectKey{Namespace: mirror.Namespace, Name: mirror.Spec.DeviceRef.Name}
+	key := client.ObjectKey{Namespace: mirror.Namespace, Name: mirrorDeviceRefName(mirror.Spec.DeviceRef)}
 	reader := r.APIReader
 	if reader == nil {
 		// Tests and other direct callers may use the reconciler without a
@@ -408,6 +423,13 @@ func (r *PortMirrorReconciler) device(ctx context.Context, mirror *trawlv1alpha1
 			sanitize.String(key.Name), missing)
 	}
 	return device, nil
+}
+
+func mirrorDeviceRefName(ref *corev1.LocalObjectReference) string {
+	if ref == nil {
+		return ""
+	}
+	return ref.Name
 }
 
 // auditDevice records one device change.
@@ -469,8 +491,18 @@ func (r *PortMirrorReconciler) fail(
 	// unreachable sends an operator to the switch for a problem in the spec.
 	condition := status.TypeDeviceReachable
 	switch reason {
-	case status.ReasonDeviceRefused, status.ReasonAccepted, status.ReasonDeviceConflict,
-		status.ReasonInvalidSpec, status.ReasonWrongNamespace:
+	case status.ReasonProviderUnavailable, status.ReasonIdentityMismatch,
+		status.ReasonDependencyMissing, status.ReasonSourceUnsupported,
+		status.ReasonAuthorizationFailed, status.ReasonThrottled,
+		status.ReasonEventuallyConsistent, status.ReasonProviderRefused:
+		if mirror.Spec.Provider == trawlv1alpha1.MirrorProviderAWSVPC {
+			condition = status.TypeProviderReachable
+		} else {
+			condition = status.TypeMirrorConfigured
+		}
+	case status.ReasonAuditUnavailable, status.ReasonDeviceRefused, status.ReasonAccepted, status.ReasonDeviceConflict,
+		status.ReasonInvalidSpec, status.ReasonWrongNamespace,
+		status.ReasonExternalSourceConflict, status.ReasonObservedStateAmbiguous:
 		// None of these are statements about reachability. A contended mirror
 		// in particular has not spoken to the device at all, so claiming it
 		// unreachable would be inventing an observation nobody made.

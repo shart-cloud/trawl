@@ -1,0 +1,125 @@
+{
+  "Version": "2012-10-17",
+  "Statement": [
+    {
+      "Sid": "VerifyWorkloadIdentity",
+      "Effect": "Allow",
+      "Action": "sts:GetCallerIdentity",
+      "Resource": "*"
+    },
+    {
+      "Sid": "ReadMirrorDependenciesAndState",
+      "Effect": "Allow",
+      "Action": [
+        "ec2:DescribeNetworkInterfaces",
+        "ec2:DescribeTrafficMirrorFilters",
+        "ec2:DescribeTrafficMirrorFilterRules",
+        "ec2:DescribeTrafficMirrorSessions",
+        "ec2:DescribeTrafficMirrorTargets"
+      ],
+      "Resource": "*",
+      "Condition": {
+        "StringEquals": {
+          "ec2:Region": "REGION"
+        }
+      }
+    },
+    {
+      "Sid": "CreateOnlyTaggedMirrorResources",
+      "Effect": "Allow",
+      "Action": [
+        "ec2:CreateTrafficMirrorFilter",
+        "ec2:CreateTrafficMirrorFilterRule",
+        "ec2:CreateTrafficMirrorSession"
+      ],
+      "Resource": [
+        "arn:aws:ec2:REGION:ACCOUNT_ID:network-interface/*",
+        "arn:aws:ec2:REGION:ACCOUNT_ID:traffic-mirror-filter/*",
+        "arn:aws:ec2:REGION:ACCOUNT_ID:traffic-mirror-filter-rule/*",
+        "arn:aws:ec2:REGION:ACCOUNT_ID:traffic-mirror-session/*",
+        "arn:aws:ec2:REGION:ACCOUNT_ID:traffic-mirror-target/*"
+      ],
+      "Condition": {
+        "StringEquals": {
+          "ec2:Region": "REGION",
+          "aws:RequestTag/trawl.cloud/managed-by": "trawl"
+        },
+        "Null": {
+          "aws:RequestTag/trawl.cloud/portmirror-uid": "false"
+        },
+        "ForAllValues:StringEquals": {
+          "aws:TagKeys": [
+            "trawl.cloud/managed-by",
+            "trawl.cloud/portmirror-uid",
+            "trawl.cloud/portmirror-namespace",
+            "trawl.cloud/portmirror-name"
+          ]
+        }
+      }
+    },
+    {
+      "Sid": "TagOnlyDuringMirrorResourceCreation",
+      "Effect": "Allow",
+      "Action": "ec2:CreateTags",
+      "Resource": [
+        "arn:aws:ec2:REGION:ACCOUNT_ID:traffic-mirror-filter/*",
+        "arn:aws:ec2:REGION:ACCOUNT_ID:traffic-mirror-filter-rule/*",
+        "arn:aws:ec2:REGION:ACCOUNT_ID:traffic-mirror-session/*"
+      ],
+      "Condition": {
+        "StringEquals": {
+          "ec2:Region": "REGION",
+          "ec2:CreateAction": [
+            "CreateTrafficMirrorFilter",
+            "CreateTrafficMirrorFilterRule",
+            "CreateTrafficMirrorSession"
+          ],
+          "aws:RequestTag/trawl.cloud/managed-by": "trawl"
+        },
+        "Null": {
+          "aws:RequestTag/trawl.cloud/portmirror-uid": "false"
+        },
+        "ForAllValues:StringEquals": {
+          "aws:TagKeys": [
+            "trawl.cloud/managed-by",
+            "trawl.cloud/portmirror-uid",
+            "trawl.cloud/portmirror-namespace",
+            "trawl.cloud/portmirror-name"
+          ]
+        }
+      }
+    },
+    {
+      "Sid": "DeleteOnlyTrawlOwnedMirrorResources",
+      "Effect": "Allow",
+      "Action": [
+        "ec2:DeleteTrafficMirrorFilter",
+        "ec2:DeleteTrafficMirrorFilterRule",
+        "ec2:DeleteTrafficMirrorSession"
+      ],
+      "Resource": [
+        "arn:aws:ec2:REGION:ACCOUNT_ID:traffic-mirror-filter/*",
+        "arn:aws:ec2:REGION:ACCOUNT_ID:traffic-mirror-filter-rule/*",
+        "arn:aws:ec2:REGION:ACCOUNT_ID:traffic-mirror-session/*"
+      ],
+      "Condition": {
+        "StringEquals": {
+          "ec2:Region": "REGION",
+          "aws:ResourceTag/trawl.cloud/managed-by": "trawl"
+        },
+        "Null": {
+          "aws:ResourceTag/trawl.cloud/portmirror-uid": "false"
+        }
+      }
+    },
+    {
+      "Sid": "ReadTrafficMirrorMetrics",
+      "Effect": "Allow",
+      "Action": [
+        "cloudwatch:GetMetricData",
+        "cloudwatch:ListMetrics"
+      ],
+      "Resource": "*"
+    }
+  ]
+}

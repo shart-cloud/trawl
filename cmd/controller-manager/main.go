@@ -17,10 +17,15 @@ limitations under the License.
 package main
 
 import (
+	"context"
 	"crypto/tls"
 	"flag"
 	"net/http"
 	"os"
+
+	awsconfig "github.com/aws/aws-sdk-go-v2/config"
+	"github.com/aws/aws-sdk-go-v2/service/ec2"
+	"github.com/aws/aws-sdk-go-v2/service/sts"
 
 	// Import all Kubernetes client auth plugins (e.g. Azure, GCP, OIDC, etc.)
 	// to ensure that exec-entrypoint and run can make use of them.
@@ -44,6 +49,7 @@ import (
 	"trawl.cloud/trawl/internal/config"
 	"trawl.cloud/trawl/internal/controller"
 	"trawl.cloud/trawl/internal/fabric"
+	awsfabric "trawl.cloud/trawl/internal/fabric/aws"
 	"trawl.cloud/trawl/internal/fabric/mikrotik"
 	"trawl.cloud/trawl/internal/sanitize"
 	"trawl.cloud/trawl/internal/storage"
@@ -334,10 +340,29 @@ func main() {
 		setupLog.Error(err, "Failed to build the device provider registry")
 		os.Exit(1)
 	}
+	// Load the default credential chain once, but make no AWS API request at
+	// startup. Existing physical mirrors must keep working when AWS workload
+	// identity is absent. Credential resolution and STS verification happen
+	// only for an AWSVPC object, where failure becomes truthful object status.
+	awsCfg, awsConfigErr := awsconfig.LoadDefaultConfig(context.Background())
+	var awsForRegion func(string) controller.AWSMirrorProvider
+	if awsConfigErr != nil {
+		setupLog.Info("AWS provider is unavailable; AWSVPC PortMirrors will report the prerequisite",
+			"error", sanitize.Error(awsConfigErr))
+	} else {
+		awsForRegion = func(region string) controller.AWSMirrorProvider {
+			regionalCfg := awsCfg
+			regionalCfg.Region = region
+			return awsfabric.NewProvider(
+				ec2.NewFromConfig(regionalCfg), sts.NewFromConfig(regionalCfg), region,
+			)
+		}
+	}
 	if err := (&controller.PortMirrorReconciler{
 		Client:          mgr.GetClient(),
 		APIReader:       mgr.GetAPIReader(),
 		Providers:       mirrorProviders,
+		AWSForRegion:    awsForRegion,
 		Audit:           auditCommitter,
 		SystemNamespace: installCfg.SystemNamespace,
 	}).SetupWithManager(mgr); err != nil {

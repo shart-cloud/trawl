@@ -90,18 +90,31 @@ func TestObservedStateMatchesRegardlessOfSourceOrder(t *testing.T) {
 	// differently, and an operator who saw Degraded for that reason twice
 	// would stop reading the field.
 	want := Mirror{Sources: []string{"ether1", "ether2"}, Target: "ether24"}
-	got := State{Sources: []string{"ether2", "ether1"}, Target: "ether24"}
+	got := State{
+		Sources: []string{"ether2", "ether1"}, Target: "ether24", Direction: DirectionBoth,
+	}
 	if !got.Matches(want) {
 		t.Error("the same mirror in a different order was reported as drift")
 	}
 }
 
 func TestObservedStateDoesNotMatchADifferentMirror(t *testing.T) {
-	want := Mirror{Sources: []string{"ether1", "ether2"}, Target: "ether24"}
+	want := Mirror{
+		Sources: []string{"ether1", "ether2"}, Target: "ether24", Direction: DirectionBoth,
+	}
 	for name, got := range map[string]State{
-		"different target": {Sources: []string{"ether1", "ether2"}, Target: "ether23"},
-		"missing source":   {Sources: []string{"ether1"}, Target: "ether24"},
-		"extra source":     {Sources: []string{"ether1", "ether2", "ether3"}, Target: "ether24"},
+		"different target": {
+			Sources: []string{"ether1", "ether2"}, Target: "ether23", Direction: DirectionBoth,
+		},
+		"missing source": {
+			Sources: []string{"ether1"}, Target: "ether24", Direction: DirectionBoth,
+		},
+		"extra source": {
+			Sources: []string{"ether1", "ether2", "ether3"}, Target: "ether24", Direction: DirectionBoth,
+		},
+		"different direction": {
+			Sources: []string{"ether1", "ether2"}, Target: "ether24", Direction: DirectionIngress,
+		},
 		"no mirror at all": {},
 	} {
 		t.Run(name, func(t *testing.T) {

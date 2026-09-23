@@ -37,7 +37,7 @@ spec:
     schema:
       openAPIV3Schema:
         description: |-
-          PortMirror configures traffic mirroring on a network device so a NetworkTap
+          PortMirror configures traffic mirroring on a network fabric so a NetworkTap
           has something to observe.
         properties:
           apiVersion:
@@ -59,12 +59,12 @@ spec:
             type: object
           spec:
             description: |-
-              PortMirrorSpec asks a network device to copy traffic from one or more ports
-              to another.
+              PortMirrorSpec asks a physical or cloud network fabric to copy traffic from
+              one or more exact sources to a collector target.
 
-              This is the only Trawl resource that writes to hardware outside the cluster,
-              and it is deliberately its own kind rather than a NetworkTap source type.
-              Three reasons, in order of how much they matter:
+              This is the only Trawl resource that writes to network fabric outside the
+              cluster, and it is deliberately its own kind rather than a NetworkTap source
+              type. Three reasons, in order of how much they matter:
 
                1. **It is separately authorizable.** An analyst who may create taps and
                   request captures does not thereby gain the ability to reconfigure switch
@@ -82,10 +82,33 @@ spec:
                   packets it can see; the mirror reports on what the device says.
 
               Mirroring copies traffic and leaves the forwarding path alone, so the
-              observed traffic is not modified, blocked, delayed or redirected. What is new
-              is that Trawl holds a credential that can change network hardware. See
-              ADR-0007.
+              observed traffic is not modified, blocked, delayed or redirected. What is
+              new is that Trawl holds an identity that can change an external network
+              fabric. See ADR-0007.
             properties:
+              aws:
+                description: |-
+                  AWS confines an AWSVPC mirror to its expected account and region.
+                  Required only for AWSVPC and forbidden for physical providers.
+                properties:
+                  accountID:
+                    description: |-
+                      AccountID is the twelve-digit AWS account that must own the sources and
+                      Trawl-created mirror resources.
+                    pattern: ^[0-9]{12}$
+                    type: string
+                  region:
+                    description: |-
+                      Region contains the sources, target, and mirror resources. Cross-region
+                      mirroring is outside this contract.
+                    maxLength: 32
+                    minLength: 1
+                    pattern: ^[a-z][a-z0-9-]*-[0-9]+$
+                    type: string
+                required:
+                - accountID
+                - region
+                type: object
               deviceRef:
                 description: |-
                   DeviceRef names a Secret in the same namespace holding the device
@@ -95,6 +118,8 @@ spec:
                   cluster-wide: the credential is the whole security story of this
                   resource, and a device address in a spec with the password somewhere
                   else invites the two to drift apart.
+                  Required for MikroTikRouterOS7 and unused for AWSVPC. AWS credentials are
+                  deliberately absent from this API; the manager uses workload identity.
                 properties:
                   name:
                     default: ""
@@ -116,12 +141,15 @@ spec:
                 - Egress
                 type: string
               provider:
-                description: Provider selects the driver used to talk to the device.
+                description: Provider selects the driver used to talk to the fabric.
                 enum:
                 - MikroTikRouterOS7
+                - AWSVPC
                 type: string
               sources:
-                description: Sources are the device ports whose traffic is copied.
+                description: |-
+                  Sources are the exact physical ports or cloud interfaces whose traffic
+                  is copied.
                 items:
                   maxLength: 64
                   pattern: ^[A-Za-z0-9._/-]+$
@@ -132,7 +160,8 @@ spec:
                 x-kubernetes-list-type: set
               target:
                 description: |-
-                  Target is the device port the copies are sent to.
+                  Target is the physical port or cloud mirror target the copies are sent
+                  to.
 
                   It must not also be a source. A port mirroring itself is a loop the
                   switch will happily configure and nobody wants, so the union is checked
@@ -141,7 +170,6 @@ spec:
                 pattern: ^[A-Za-z0-9._/-]+$
                 type: string
             required:
-            - deviceRef
             - provider
             - sources
             - target
@@ -149,8 +177,18 @@ spec:
             x-kubernetes-validations:
             - message: target must not also be a source
               rule: '!(self.target in self.sources)'
+            - message: MikroTikRouterOS7 requires deviceRef and forbids aws
+              rule: self.provider != 'MikroTikRouterOS7' || (has(self.deviceRef) &&
+                has(self.deviceRef.name) && !has(self.aws))
+            - message: AWSVPC requires aws and forbids a deviceRef name
+              rule: self.provider != 'AWSVPC' || (has(self.aws) && (!has(self.deviceRef)
+                || !has(self.deviceRef.name)))
+            - message: AWSVPC sources must be exact ENI IDs
+              rule: self.provider != 'AWSVPC' || self.sources.all(source, source.matches('^eni-[0-9a-f]+$'))
+            - message: AWSVPC target must be an exact Traffic Mirror target ID
+              rule: self.provider != 'AWSVPC' || self.target.matches('^tmt-[0-9a-f]+$')
           status:
-            description: PortMirrorStatus is what the device reports, not what was
+            description: PortMirrorStatus is what the provider reports, not what was
               asked for.
             properties:
               conditions:
@@ -225,6 +263,15 @@ spec:
                   successfully.
                 format: date-time
                 type: string
+              observedDirection:
+                description: |-
+                  ObservedDirection is the provider-read rule coverage. It remains empty
+                  when the owned rules do not prove one complete direction.
+                enum:
+                - Both
+                - Ingress
+                - Egress
+                type: string
               observedGeneration:
                 description: ObservedGeneration is the spec generation last reconciled.
                 format: int64
@@ -252,6 +299,46 @@ spec:
                 - Degraded
                 - Error
                 type: string
+              providerIdentity:
+                description: |-
+                  ProviderIdentity is derived from provider identity, never copied from
+                  desired state. AWS reports it as aws/<account>/<region>.
+                maxLength: 128
+                type: string
+              providerResources:
+                description: ProviderResources are UID-owned resources from the last
+                  complete read.
+                items:
+                  description: |-
+                    ProviderResourceStatus identifies one provider-observed resource owned by a
+                    PortMirror. LogicalKey is stable across provider replacement; ID is only what
+                    the latest authoritative read reported.
+                  properties:
+                    id:
+                      maxLength: 128
+                      type: string
+                    kind:
+                      description: |-
+                        ProviderResourceKind is the bounded AWS Traffic Mirroring resource kind
+                        recorded in status and audit detail.
+                      enum:
+                      - TrafficMirrorFilter
+                      - TrafficMirrorFilterRule
+                      - TrafficMirrorSession
+                      type: string
+                    logicalKey:
+                      maxLength: 128
+                      type: string
+                  required:
+                  - id
+                  - kind
+                  - logicalKey
+                  type: object
+                maxItems: 64
+                type: array
+                x-kubernetes-list-map-keys:
+                - logicalKey
+                x-kubernetes-list-type: map
             type: object
         type: object
     served: true

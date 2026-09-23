@@ -73,9 +73,27 @@ func validMirror() *trawlv1alpha1.PortMirror {
 		},
 		Spec: trawlv1alpha1.PortMirrorSpec{
 			Provider:  trawlv1alpha1.MirrorProviderMikroTikRouterOS7,
-			DeviceRef: corev1.LocalObjectReference{Name: "lab-switch"},
+			DeviceRef: &corev1.LocalObjectReference{Name: "lab-switch"},
 			Sources:   []string{"ether1", "ether2"},
 			Target:    "ether24",
+			Direction: trawlv1alpha1.MirrorDirectionBoth,
+		},
+	}
+}
+
+func validAWSMirror() *trawlv1alpha1.PortMirror {
+	return &trawlv1alpha1.PortMirror{
+		ObjectMeta: metav1.ObjectMeta{
+			Name: "workload-a-aws", Namespace: "trawl-system", UID: "aws-mirror-uid",
+		},
+		Spec: trawlv1alpha1.PortMirrorSpec{
+			Provider: trawlv1alpha1.MirrorProviderAWSVPC,
+			AWS: &trawlv1alpha1.AWSMirrorScope{
+				AccountID: "123456789012",
+				Region:    "us-east-2",
+			},
+			Sources:   []string{"eni-0123456789abcdef0"},
+			Target:    "tmt-0123456789abcdef0",
 			Direction: trawlv1alpha1.MirrorDirectionBoth,
 		},
 	}
@@ -84,6 +102,103 @@ func validMirror() *trawlv1alpha1.PortMirror {
 func TestValidatePortMirrorAcceptsReferenceSpec(t *testing.T) {
 	if errs := ValidatePortMirrorSpec(&validMirror().Spec); len(errs) > 0 {
 		t.Fatalf("reference spec rejected: %v", errs)
+	}
+}
+
+func TestValidatePortMirrorAcceptsAnExactAWSMirrorWithoutADeviceSecret(t *testing.T) {
+	if errs := ValidatePortMirrorSpec(&validAWSMirror().Spec); len(errs) > 0 {
+		t.Fatalf("AWS reference spec rejected: %v", errs)
+	}
+}
+
+func TestValidatePortMirrorRequiresExactlyTheSelectedProviderConfiguration(t *testing.T) {
+	tests := map[string]func(*trawlv1alpha1.PortMirrorSpec){
+		"AWS without scope": func(spec *trawlv1alpha1.PortMirrorSpec) {
+			spec.AWS = nil
+		},
+		"AWS with device Secret": func(spec *trawlv1alpha1.PortMirrorSpec) {
+			spec.DeviceRef = &corev1.LocalObjectReference{Name: "static-aws-keys"}
+		},
+		"physical with AWS scope": func(spec *trawlv1alpha1.PortMirrorSpec) {
+			spec.Provider = trawlv1alpha1.MirrorProviderMikroTikRouterOS7
+			spec.DeviceRef = &corev1.LocalObjectReference{Name: "lab-switch"}
+		},
+	}
+
+	for name, mutate := range tests {
+		t.Run(name, func(t *testing.T) {
+			spec := validAWSMirror().Spec
+			mutate(&spec)
+			if errs := ValidatePortMirrorSpec(&spec); len(errs) == 0 {
+				t.Fatal("provider configuration was accepted")
+			}
+		})
+	}
+}
+
+func TestValidatePortMirrorRejectsMalformedAWSResourceIdentities(t *testing.T) {
+	tests := map[string]func(*trawlv1alpha1.PortMirrorSpec){
+		"account": func(spec *trawlv1alpha1.PortMirrorSpec) {
+			spec.AWS.AccountID = "1234"
+		},
+		"region": func(spec *trawlv1alpha1.PortMirrorSpec) {
+			spec.AWS.Region = "near the collector"
+		},
+		"source": func(spec *trawlv1alpha1.PortMirrorSpec) {
+			spec.Sources = []string{"i-0123456789abcdef0"}
+		},
+		"target": func(spec *trawlv1alpha1.PortMirrorSpec) {
+			spec.Target = "nlb-0123456789abcdef0"
+		},
+	}
+
+	for name, mutate := range tests {
+		t.Run(name, func(t *testing.T) {
+			spec := validAWSMirror().Spec
+			mutate(&spec)
+			if errs := ValidatePortMirrorSpec(&spec); len(errs) == 0 {
+				t.Fatal("malformed AWS identity was accepted")
+			}
+		})
+	}
+}
+
+func TestPortMirrorRejectsRepointingAnAWSCleanupScope(t *testing.T) {
+	tests := map[string]func(*trawlv1alpha1.PortMirrorSpec){
+		"account": func(spec *trawlv1alpha1.PortMirrorSpec) {
+			spec.AWS.AccountID = "210987654321"
+		},
+		"region": func(spec *trawlv1alpha1.PortMirrorSpec) {
+			spec.AWS.Region = "us-west-2"
+		},
+		"target": func(spec *trawlv1alpha1.PortMirrorSpec) {
+			spec.Target = "tmt-fedcba98765432100"
+		},
+	}
+
+	for name, mutate := range tests {
+		t.Run(name, func(t *testing.T) {
+			w, _ := mirrorWebhook()
+			old := validAWSMirror()
+			updated := validAWSMirror()
+			mutate(&updated.Spec)
+
+			if _, err := w.ValidateUpdate(t.Context(), old, updated); err == nil {
+				t.Fatal("AWS cleanup scope was repointed on a live PortMirror")
+			}
+		})
+	}
+}
+
+func TestPortMirrorAllowsChangingAWSSourcesAndDirection(t *testing.T) {
+	w, _ := mirrorWebhook()
+	old := validAWSMirror()
+	updated := validAWSMirror()
+	updated.Spec.Sources = []string{"eni-fedcba98765432100"}
+	updated.Spec.Direction = trawlv1alpha1.MirrorDirectionIngress
+
+	if _, err := w.ValidateUpdate(t.Context(), old, updated); err != nil {
+		t.Fatalf("changing AWS sources and direction was rejected: %v", err)
 	}
 }
 
@@ -178,7 +293,7 @@ func TestValidatePortMirrorRejectsNamelessDeviceRef(t *testing.T) {
 	// LocalObjectReference's name is optional, so "deviceRef: {}" is
 	// structurally valid and refers to nothing.
 	spec := validMirror().Spec
-	spec.DeviceRef = corev1.LocalObjectReference{}
+	spec.DeviceRef = &corev1.LocalObjectReference{}
 
 	errs := ValidatePortMirrorSpec(&spec)
 	if len(errs) == 0 {

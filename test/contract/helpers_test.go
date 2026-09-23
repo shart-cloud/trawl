@@ -55,7 +55,7 @@ func conditionTypes() []string {
 		status.TypeAnalyzersHealthy, status.TypePacketsObserved,
 		status.TypeTapResolved, status.TypeSourceConnected, status.TypeWithinRateLimit,
 		status.TypeReady,
-		status.TypeDeviceReachable, status.TypeMirrorConfigured,
+		status.TypeDeviceReachable, status.TypeProviderReachable, status.TypeMirrorConfigured,
 		status.TypeTargetReady, status.TypeFilterValid, status.TypeCaptureStarted,
 		status.TypeArtifactVerified, status.TypeDownloadable, status.TypeRetentionEnforced,
 	}

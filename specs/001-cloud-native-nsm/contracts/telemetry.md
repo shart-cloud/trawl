@@ -212,12 +212,16 @@ bytes. Messages describe remediation but do not embed raw dependency responses.
 ### PortMirror
 
 - `DeviceReachable`
+- `ProviderReachable`
 - `MirrorConfigured`
 
-`MirrorConfigured` is True only when the device was read back and reports the
+`ProviderReachable` is used by cloud-fabric providers whose identity and API
+reachability are distinct from a physical device. `MirrorConfigured` is True
+only when the physical or cloud provider was read back and reports the complete
 mirror this resource asks for. It is never set from a successful write: a
-switch that accepted a command and then rolled back on reboot, or that somebody
-edited by hand afterwards, must show as drifted rather than as configured.
+switch or cloud API accepting a command does not prove the requested packet
+path exists, and a later out-of-band change must show as drift rather than as
+configured.
 
 Status is stale whenever `status.observedGeneration != metadata.generation`.
 Dashboards must surface stale status rather than treating it as current truth.

@@ -21,22 +21,48 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 )
 
-// MirrorProvider names the driver that speaks to a device.
+// MirrorProvider names the driver that speaks to a physical or cloud fabric.
 //
-// An enum rather than free text: the provider decides what credentials are
-// used and what commands are sent to hardware, and a typo that silently
-// selected a different driver would send one vendor's configuration to
-// another's switch.
-// +kubebuilder:validation:Enum=MikroTikRouterOS7
+// An enum rather than free text: the provider decides what identity is used
+// and which external API receives changes. A typo must be rejected rather than
+// silently selecting the wrong fabric.
+// +kubebuilder:validation:Enum=MikroTikRouterOS7;AWSVPC
 type MirrorProvider string
 
 const (
 	// MirrorProviderMikroTikRouterOS7 drives RouterOS 7.x switches through
 	// their REST API.
 	MirrorProviderMikroTikRouterOS7 MirrorProvider = "MikroTikRouterOS7"
+
+	// MirrorProviderAWSVPC drives AWS VPC Traffic Mirroring through the
+	// installation's workload identity. A PortMirror never supplies AWS keys.
+	MirrorProviderAWSVPC MirrorProvider = "AWSVPC"
 )
 
-// MirrorDirection selects which of a source port's traffic is copied.
+// AWSMirrorScope confines one cloud mirror to the account and region where
+// all of its dependencies and owned resources live.
+//
+// AccountID is an expectation, not a credential selector. The provider reads
+// its caller identity from STS and refuses to mutate when it does not match,
+// which turns a misbound workload identity into a visible error instead of a
+// mirror created in the wrong account.
+type AWSMirrorScope struct {
+	// AccountID is the twelve-digit AWS account that must own the sources and
+	// Trawl-created mirror resources.
+	// +kubebuilder:validation:Required
+	// +kubebuilder:validation:Pattern=`^[0-9]{12}$`
+	AccountID string `json:"accountID"`
+
+	// Region contains the sources, target, and mirror resources. Cross-region
+	// mirroring is outside this contract.
+	// +kubebuilder:validation:Required
+	// +kubebuilder:validation:MinLength=1
+	// +kubebuilder:validation:MaxLength=32
+	// +kubebuilder:validation:Pattern=`^[a-z][a-z0-9-]*-[0-9]+$`
+	Region string `json:"region"`
+}
+
+// MirrorDirection selects which direction of a source's traffic is copied.
 // +kubebuilder:validation:Enum=Both;Ingress;Egress
 type MirrorDirection string
 
@@ -51,28 +77,55 @@ const (
 type PortMirrorPhase string
 
 const (
-	// PortMirrorPending means the device has not yet confirmed the mirror.
+	// PortMirrorPending means the provider has not yet confirmed the mirror.
 	PortMirrorPending PortMirrorPhase = "Pending"
 
-	// PortMirrorActive means the device was read back and reports the mirror
+	// PortMirrorActive means the provider was read back and reports the mirror
 	// this resource asked for. It is never set from a successful write alone.
 	PortMirrorActive PortMirrorPhase = "Active"
 
-	// PortMirrorDegraded means the device is reachable and its configuration
+	// PortMirrorDegraded means the provider is reachable and its configuration
 	// does not match. Someone may have changed it by hand.
 	PortMirrorDegraded PortMirrorPhase = "Degraded"
 
-	// PortMirrorError means the device could not be reached or refused the
+	// PortMirrorError means the provider could not be reached or refused the
 	// configuration.
 	PortMirrorError PortMirrorPhase = "Error"
 )
 
-// PortMirrorSpec asks a network device to copy traffic from one or more ports
-// to another.
+// ProviderResourceKind is the bounded AWS Traffic Mirroring resource kind
+// recorded in status and audit detail.
+// +kubebuilder:validation:Enum=TrafficMirrorFilter;TrafficMirrorFilterRule;TrafficMirrorSession
+type ProviderResourceKind string
+
+const (
+	ProviderResourceTrafficMirrorFilter     ProviderResourceKind = "TrafficMirrorFilter"
+	ProviderResourceTrafficMirrorFilterRule ProviderResourceKind = "TrafficMirrorFilterRule"
+	ProviderResourceTrafficMirrorSession    ProviderResourceKind = "TrafficMirrorSession"
+)
+
+// ProviderResourceStatus identifies one provider-observed resource owned by a
+// PortMirror. LogicalKey is stable across provider replacement; ID is only what
+// the latest authoritative read reported.
+type ProviderResourceStatus struct {
+	// +kubebuilder:validation:Required
+	Kind ProviderResourceKind `json:"kind"`
+
+	// +kubebuilder:validation:Required
+	// +kubebuilder:validation:MaxLength=128
+	LogicalKey string `json:"logicalKey"`
+
+	// +kubebuilder:validation:Required
+	// +kubebuilder:validation:MaxLength=128
+	ID string `json:"id"`
+}
+
+// PortMirrorSpec asks a physical or cloud network fabric to copy traffic from
+// one or more exact sources to a collector target.
 //
-// This is the only Trawl resource that writes to hardware outside the cluster,
-// and it is deliberately its own kind rather than a NetworkTap source type.
-// Three reasons, in order of how much they matter:
+// This is the only Trawl resource that writes to network fabric outside the
+// cluster, and it is deliberately its own kind rather than a NetworkTap source
+// type. Three reasons, in order of how much they matter:
 //
 //  1. **It is separately authorizable.** An analyst who may create taps and
 //     request captures does not thereby gain the ability to reconfigure switch
@@ -90,13 +143,17 @@ const (
 //     packets it can see; the mirror reports on what the device says.
 //
 // Mirroring copies traffic and leaves the forwarding path alone, so the
-// observed traffic is not modified, blocked, delayed or redirected. What is new
-// is that Trawl holds a credential that can change network hardware. See
-// ADR-0007.
+// observed traffic is not modified, blocked, delayed or redirected. What is
+// new is that Trawl holds an identity that can change an external network
+// fabric. See ADR-0007.
 //
 // +kubebuilder:validation:XValidation:rule="!(self.target in self.sources)",message="target must not also be a source"
+// +kubebuilder:validation:XValidation:rule="self.provider != 'MikroTikRouterOS7' || (has(self.deviceRef) && has(self.deviceRef.name) && !has(self.aws))",message="MikroTikRouterOS7 requires deviceRef and forbids aws"
+// +kubebuilder:validation:XValidation:rule="self.provider != 'AWSVPC' || (has(self.aws) && (!has(self.deviceRef) || !has(self.deviceRef.name)))",message="AWSVPC requires aws and forbids a deviceRef name"
+// +kubebuilder:validation:XValidation:rule="self.provider != 'AWSVPC' || self.sources.all(source, source.matches('^eni-[0-9a-f]+$'))",message="AWSVPC sources must be exact ENI IDs"
+// +kubebuilder:validation:XValidation:rule="self.provider != 'AWSVPC' || self.target.matches('^tmt-[0-9a-f]+$')",message="AWSVPC target must be an exact Traffic Mirror target ID"
 type PortMirrorSpec struct {
-	// Provider selects the driver used to talk to the device.
+	// Provider selects the driver used to talk to the fabric.
 	// +kubebuilder:validation:Required
 	Provider MirrorProvider `json:"provider"`
 
@@ -107,10 +164,18 @@ type PortMirrorSpec struct {
 	// cluster-wide: the credential is the whole security story of this
 	// resource, and a device address in a spec with the password somewhere
 	// else invites the two to drift apart.
-	// +kubebuilder:validation:Required
-	DeviceRef corev1.LocalObjectReference `json:"deviceRef"`
+	// Required for MikroTikRouterOS7 and unused for AWSVPC. AWS credentials are
+	// deliberately absent from this API; the manager uses workload identity.
+	// +optional
+	DeviceRef *corev1.LocalObjectReference `json:"deviceRef,omitempty"`
 
-	// Sources are the device ports whose traffic is copied.
+	// AWS confines an AWSVPC mirror to its expected account and region.
+	// Required only for AWSVPC and forbidden for physical providers.
+	// +optional
+	AWS *AWSMirrorScope `json:"aws,omitempty"`
+
+	// Sources are the exact physical ports or cloud interfaces whose traffic
+	// is copied.
 	// +kubebuilder:validation:Required
 	// +kubebuilder:validation:MinItems=1
 	// +kubebuilder:validation:MaxItems=48
@@ -119,7 +184,8 @@ type PortMirrorSpec struct {
 	// +listType=set
 	Sources []string `json:"sources"`
 
-	// Target is the device port the copies are sent to.
+	// Target is the physical port or cloud mirror target the copies are sent
+	// to.
 	//
 	// It must not also be a source. A port mirroring itself is a loop the
 	// switch will happily configure and nobody wants, so the union is checked
@@ -135,7 +201,7 @@ type PortMirrorSpec struct {
 	Direction MirrorDirection `json:"direction,omitempty"`
 }
 
-// PortMirrorStatus is what the device reports, not what was asked for.
+// PortMirrorStatus is what the provider reports, not what was asked for.
 type PortMirrorStatus struct {
 	// ObservedGeneration is the spec generation last reconciled.
 	// +optional
@@ -158,6 +224,24 @@ type PortMirrorStatus struct {
 
 	// +optional
 	ObservedTarget string `json:"observedTarget,omitempty"`
+
+	// ObservedDirection is the provider-read rule coverage. It remains empty
+	// when the owned rules do not prove one complete direction.
+	// +optional
+	ObservedDirection MirrorDirection `json:"observedDirection,omitempty"`
+
+	// ProviderIdentity is derived from provider identity, never copied from
+	// desired state. AWS reports it as aws/<account>/<region>.
+	// +optional
+	// +kubebuilder:validation:MaxLength=128
+	ProviderIdentity string `json:"providerIdentity,omitempty"`
+
+	// ProviderResources are UID-owned resources from the last complete read.
+	// +optional
+	// +kubebuilder:validation:MaxItems=64
+	// +listType=map
+	// +listMapKey=logicalKey
+	ProviderResources []ProviderResourceStatus `json:"providerResources,omitempty"`
 
 	// DeviceIdentity is what the device said it is: model and firmware.
 	//
@@ -186,7 +270,7 @@ type PortMirrorStatus struct {
 // +kubebuilder:printcolumn:name="Verified",type=date,JSONPath=`.status.lastVerifiedTime`
 // +kubebuilder:printcolumn:name="Age",type=date,JSONPath=`.metadata.creationTimestamp`
 
-// PortMirror configures traffic mirroring on a network device so a NetworkTap
+// PortMirror configures traffic mirroring on a network fabric so a NetworkTap
 // has something to observe.
 type PortMirror struct {
 	metav1.TypeMeta   `json:",inline"`

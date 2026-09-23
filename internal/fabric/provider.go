@@ -125,6 +125,13 @@ func (s State) Matches(m Mirror) bool {
 	if s.Target != m.Target {
 		return false
 	}
+	wantDirection := m.Direction
+	if wantDirection == "" {
+		wantDirection = DirectionBoth
+	}
+	if s.Direction != wantDirection {
+		return false
+	}
 	if len(s.Sources) != len(m.Sources) {
 		return false
 	}

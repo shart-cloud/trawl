@@ -496,10 +496,16 @@ implementations are not more switches:
 
 - **AWS VPC Traffic Mirroring** — mirror session, target, filter; source is an ENI
 - **Azure Virtual Network TAP**
-- **GCP Packet Mirroring** — policy attached to a subnet or instance set
+- **GCP Network Security Integration Packet Mirroring** — global firewall-policy
+  mirroring rules feed a GENEVE collector deployment; researched but blocked by
+  its documented source-side packet-processing effect
 
 Same `PortMirror` CRD, same finalizer-revert discipline, same "configuration in
 effect on infrastructure nobody can `kubectl get`" problem already solved once.
+The GCP resource path and its performance, coverage, selector, collector,
+shared-policy, identity, metering, and cleanup limitations are recorded in
+`specs/003-cloud-fabric/gcp-research.md`. GCP remains research rather than an
+implementation track under the current passive-traffic constitution.
 
 **Why this is the item that makes Trawl legible to other people.** A K8s-native
 NSM operator that configures cloud packet mirroring declaratively, with an audit
@@ -517,7 +523,7 @@ single API call and the leftover is billable, ongoing, and invisible.
 
 - Credentials per provider, and whether `deviceRef` becomes a typed union rather
   than a string
-- Whether mirror *filters* (AWS filter rules, GCP mirroring filters) belong in
+- Whether mirror *filters* (AWS filter rules, GCP NSI mirroring rules) belong in
   the CRD or are deliberately out of scope, given that a filter is a detection
   coverage decision
 - Cost. Cloud traffic mirroring is metered. A `PortMirror` that silently

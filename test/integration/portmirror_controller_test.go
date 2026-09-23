@@ -132,7 +132,7 @@ func newMirror(t *testing.T, ns, name string) *trawlv1alpha1.PortMirror {
 		ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: ns},
 		Spec: trawlv1alpha1.PortMirrorSpec{
 			Provider:  trawlv1alpha1.MirrorProviderMikroTikRouterOS7,
-			DeviceRef: corev1.LocalObjectReference{Name: deviceSecretName},
+			DeviceRef: &corev1.LocalObjectReference{Name: deviceSecretName},
 			Sources:   []string{"ether1", "ether2"},
 			Target:    "ether24",
 			Direction: trawlv1alpha1.MirrorDirectionBoth,
@@ -456,7 +456,7 @@ func TestAnInvalidStoredSpecIsRefusedBeforeTheDeviceIsTouched(t *testing.T) {
 		ObjectMeta: metav1.ObjectMeta{Name: "nameless-device", Namespace: ns},
 		Spec: trawlv1alpha1.PortMirrorSpec{
 			Provider:  trawlv1alpha1.MirrorProviderMikroTikRouterOS7,
-			DeviceRef: corev1.LocalObjectReference{},
+			DeviceRef: &corev1.LocalObjectReference{},
 			Sources:   []string{"ether1"},
 			Target:    "ether24",
 			Direction: trawlv1alpha1.MirrorDirectionBoth,

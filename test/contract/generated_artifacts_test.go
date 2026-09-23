@@ -105,6 +105,42 @@ func TestConditionTypesMatchTelemetryContract(t *testing.T) {
 	}
 }
 
+func TestPortMirrorGeneratedSchemaCarriesTheAWSUnionAndObservedResourceContract(t *testing.T) {
+	path := filepath.Join(repoRoot(t), "config", "crd", "bases", "trawl.cloud_portmirrors.yaml")
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatalf("reading generated PortMirror CRD: %v", err)
+	}
+	manifest := string(data)
+	for _, required := range []string{
+		"- AWSVPC",
+		"accountID:",
+		"observedDirection:",
+		"providerIdentity:",
+		"providerResources:",
+		"x-kubernetes-list-map-keys:",
+		"- logicalKey",
+	} {
+		if !strings.Contains(manifest, required) {
+			t.Errorf("generated PortMirror CRD is missing %q", required)
+		}
+	}
+
+	deepcopyPath := filepath.Join(repoRoot(t), "api", "v1alpha1", "zz_generated.deepcopy.go")
+	deepcopy, err := os.ReadFile(deepcopyPath)
+	if err != nil {
+		t.Fatalf("reading generated deepcopy methods: %v", err)
+	}
+	for _, required := range []string{
+		"*out = new(AWSMirrorScope)",
+		"make([]ProviderResourceStatus, len(*in))",
+	} {
+		if !strings.Contains(string(deepcopy), required) {
+			t.Errorf("generated PortMirror deepcopy is missing %q", required)
+		}
+	}
+}
+
 func TestManifestsUseNoFloatingImageTags(t *testing.T) {
 	// Duplicated from hack/verify-manifests.sh on purpose. The shell check runs
 	// in CI; this one runs in `go test`, so a developer sees the failure before

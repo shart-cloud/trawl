@@ -1,0 +1,20 @@
+apiVersion: trawl.cloud/v1alpha1
+kind: PortMirror
+metadata:
+  name: workload-a-aws
+  namespace: trawl-system
+spec:
+  provider: AWSVPC
+  aws:
+    # This is an identity assertion, not a credential selector. The manager's
+    # workload identity must resolve to this account through STS.
+    accountID: "123456789012"
+    region: us-east-2
+  sources:
+    # Exact ENI IDs keep selection and contention bounded. Trawl never expands
+    # tags, subnets, or instance groups into an implicit source set.
+    - eni-0123456789abcdef0
+  # The target already exists. Trawl observes it but never creates, changes,
+  # tags, or deletes it.
+  target: tmt-0123456789abcdef0
+  direction: Both

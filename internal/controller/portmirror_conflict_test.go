@@ -70,7 +70,13 @@ func (p *countingProvider) Observe(context.Context, fabric.Device) (fabric.State
 
 func (p *countingProvider) Configure(_ context.Context, _ fabric.Device, m fabric.Mirror) error {
 	p.configures++
-	p.state = fabric.State{Sources: m.Sources, Target: m.Target, Identity: "CRS310"}
+	direction := m.Direction
+	if direction == "" {
+		direction = fabric.DirectionBoth
+	}
+	p.state = fabric.State{
+		Sources: m.Sources, Target: m.Target, Direction: direction, Identity: "CRS310",
+	}
 	return nil
 }
 
@@ -97,7 +103,7 @@ func mirrorAt(name string, created time.Time, device string) *trawlv1alpha1.Port
 		},
 		Spec: trawlv1alpha1.PortMirrorSpec{
 			Provider:  trawlv1alpha1.MirrorProviderMikroTikRouterOS7,
-			DeviceRef: corev1.LocalObjectReference{Name: device},
+			DeviceRef: &corev1.LocalObjectReference{Name: device},
 			Sources:   []string{"ether1"},
 			Target:    "ether24",
 			Direction: trawlv1alpha1.MirrorDirectionBoth,
@@ -192,6 +198,40 @@ func (f *mirrorFixture) read(t *testing.T, name string) trawlv1alpha1.PortMirror
 		t.Fatalf("reading PortMirror %s: %v", name, err)
 	}
 	return m
+}
+
+func TestAnAWSMirrorIsNotFinalizedBeforeTheAWSProviderExists(t *testing.T) {
+	mirror := &trawlv1alpha1.PortMirror{
+		ObjectMeta: metav1.ObjectMeta{
+			Name: "aws-mirror", Namespace: testNamespace, UID: "uid-aws-mirror",
+		},
+		Spec: trawlv1alpha1.PortMirrorSpec{
+			Provider: trawlv1alpha1.MirrorProviderAWSVPC,
+			AWS: &trawlv1alpha1.AWSMirrorScope{
+				AccountID: "123456789012",
+				Region:    "us-east-2",
+			},
+			Sources: []string{"eni-0123456789abcdef0"},
+			Target:  "tmt-0123456789abcdef0",
+		},
+	}
+	fixture := newMirrorFixture(t, mirror)
+
+	fixture.reconcile(t, mirror.Name)
+
+	got := fixture.read(t, mirror.Name)
+	if len(got.Finalizers) != 0 {
+		t.Fatalf("finalizers = %v, want none before AWS cleanup is implemented", got.Finalizers)
+	}
+	if got.Status.Phase != trawlv1alpha1.PortMirrorError {
+		t.Errorf("phase = %q, want Error", got.Status.Phase)
+	}
+	if reason := condition(t, got, status.TypeProviderReachable).Reason; reason != "ProviderUnavailable" {
+		t.Errorf("reason = %q, want ProviderUnavailable", reason)
+	}
+	if calls := fixture.provider.calls(); calls != 0 {
+		t.Errorf("physical provider calls = %d, want 0", calls)
+	}
 }
 
 func condition(t *testing.T, m trawlv1alpha1.PortMirror, want string) metav1.Condition {

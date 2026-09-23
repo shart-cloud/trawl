@@ -18,8 +18,10 @@ package admission
 
 import (
 	"context"
+	"regexp"
 	"slices"
 
+	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/util/validation/field"
 	ctrl "sigs.k8s.io/controller-runtime"
@@ -125,29 +127,51 @@ func (w *PortMirrorWebhook) commit(ctx context.Context) error {
 // repeated here for the reason the other kinds repeat theirs: CEL and structural
 // validation run on write, so an object stored before a rule existed, or
 // restored straight into etcd from a backup, has never been through them. The
-// consequence of letting one past is not a Kubernetes error but a device
-// change - a mirror configured from a spec nothing ever checked.
+// consequence of letting one past is not a Kubernetes error but an external
+// fabric change - a mirror configured from a spec nothing ever checked.
 //
-// Exported so the reconciler can re-check a stored object before touching
-// hardware, as the NetworkTap and CaptureJob reconcilers do.
+// Exported so the reconciler can re-check a stored object before touching an
+// external fabric, as the NetworkTap and CaptureJob reconcilers do.
 func ValidatePortMirrorSpec(spec *trawlv1alpha1.PortMirrorSpec) field.ErrorList {
 	var errs field.ErrorList
 	specPath := field.NewPath("spec")
 
-	if spec.Provider != trawlv1alpha1.MirrorProviderMikroTikRouterOS7 {
+	switch spec.Provider {
+	case trawlv1alpha1.MirrorProviderMikroTikRouterOS7:
+		if spec.DeviceRef == nil || spec.DeviceRef.Name == "" {
+			errs = append(errs, field.Required(specPath.Child("deviceRef", "name"),
+				"a device Secret name is required; the mirror has no address or credential without it"))
+		}
+		if spec.AWS != nil {
+			errs = append(errs, field.Forbidden(specPath.Child("aws"),
+				"aws is only valid when provider is AWSVPC"))
+		}
+	case trawlv1alpha1.MirrorProviderAWSVPC:
+		if spec.DeviceRef != nil {
+			errs = append(errs, field.Forbidden(specPath.Child("deviceRef"),
+				"AWSVPC uses the controller workload identity; a device Secret or static cloud credential is not allowed"))
+		}
+		if spec.AWS == nil {
+			errs = append(errs, field.Required(specPath.Child("aws"),
+				"AWSVPC requires the expected account and region"))
+		} else {
+			if !awsAccountIDPattern.MatchString(spec.AWS.AccountID) {
+				errs = append(errs, field.Invalid(specPath.Child("aws", "accountID"),
+					truncate(spec.AWS.AccountID, 64), "must be a twelve-digit AWS account ID"))
+			}
+			if !awsRegionPattern.MatchString(spec.AWS.Region) || len(spec.AWS.Region) > 32 {
+				errs = append(errs, field.Invalid(specPath.Child("aws", "region"),
+					truncate(spec.AWS.Region, 64), "must be an AWS region name"))
+			}
+		}
+	default:
 		// A provider the binary has no driver for is not an inert typo: it
-		// names the vendor whose command set is about to be sent to hardware.
+		// selects the external API that would receive mutations.
 		errs = append(errs, field.NotSupported(specPath.Child("provider"), spec.Provider,
-			[]string{string(trawlv1alpha1.MirrorProviderMikroTikRouterOS7)}))
-	}
-
-	// LocalObjectReference carries an optional name, so "deviceRef: {}" is a
-	// structurally valid reference to nothing. Without a Secret there is no
-	// address and no credential, and the only symptom would be a mirror stuck
-	// reporting a missing Secret named "".
-	if spec.DeviceRef.Name == "" {
-		errs = append(errs, field.Required(specPath.Child("deviceRef", "name"),
-			"a device Secret name is required; the mirror has no address or credential without it"))
+			[]string{
+				string(trawlv1alpha1.MirrorProviderMikroTikRouterOS7),
+				string(trawlv1alpha1.MirrorProviderAWSVPC),
+			}))
 	}
 
 	sourcesPath := specPath.Child("sources")
@@ -170,6 +194,10 @@ func ValidatePortMirrorSpec(spec *trawlv1alpha1.PortMirrorSpec) field.ErrorList 
 		if slices.Index(spec.Sources, src) != i {
 			errs = append(errs, field.Duplicate(sourcesPath.Index(i), truncate(src, 64)))
 		}
+		if spec.Provider == trawlv1alpha1.MirrorProviderAWSVPC && !awsENIPattern.MatchString(src) {
+			errs = append(errs, field.Invalid(sourcesPath.Index(i), truncate(src, 64),
+				"AWSVPC sources must be exact ENI IDs"))
+		}
 	}
 
 	targetPath := specPath.Child("target")
@@ -182,6 +210,9 @@ func ValidatePortMirrorSpec(spec *trawlv1alpha1.PortMirrorSpec) field.ErrorList 
 		// stored-object path.
 		errs = append(errs, field.Invalid(targetPath, truncate(spec.Target, 64),
 			"target must not also be a source"))
+	} else if spec.Provider == trawlv1alpha1.MirrorProviderAWSVPC && !awsTargetPattern.MatchString(spec.Target) {
+		errs = append(errs, field.Invalid(targetPath, truncate(spec.Target, 64),
+			"AWSVPC target must be an exact Traffic Mirror target ID"))
 	}
 
 	if spec.Direction != "" && !knownMirrorDirection(spec.Direction) {
@@ -196,14 +227,22 @@ func ValidatePortMirrorSpec(spec *trawlv1alpha1.PortMirrorSpec) field.ErrorList 
 	return errs
 }
 
+var (
+	awsAccountIDPattern = regexp.MustCompile(`^[0-9]{12}$`)
+	awsRegionPattern    = regexp.MustCompile(`^[a-z][a-z0-9-]*-[0-9]+$`)
+	awsENIPattern       = regexp.MustCompile(`^eni-[0-9a-f]+$`)
+	awsTargetPattern    = regexp.MustCompile(`^tmt-[0-9a-f]+$`)
+)
+
 func knownMirrorDirection(d trawlv1alpha1.MirrorDirection) bool {
 	return d == trawlv1alpha1.MirrorDirectionBoth ||
 		d == trawlv1alpha1.MirrorDirectionIngress ||
 		d == trawlv1alpha1.MirrorDirectionEgress
 }
 
-// validateImmutableMirrorFields rejects changes that would orphan a mirror on a
-// device nothing in the cluster still refers to.
+// validateImmutableMirrorFields rejects changes that would make finalization
+// look somewhere other than the fabric where this object may have left owned
+// resources.
 //
 // `provider` and `deviceRef` together name the switch this resource has
 // configured. Revert follows the *current* spec: the finalizer resolves
@@ -214,23 +253,53 @@ func knownMirrorDirection(d trawlv1alpha1.MirrorDirection) bool {
 // finalizer exists to prevent, reachable by an edit rather than a crash, and on
 // hardware where no `kubectl get` will ever show it.
 //
-// Sources, target and direction stay mutable: changing them is reconfiguring
-// the same device, which the controller handles by rewriting the mirror it
-// already owns.
+// AWS has the same problem across a larger boundary. Its account, region and
+// target identify where owned, billable resources are discovered during
+// cleanup, so all three stay fixed. Sources and direction stay mutable for
+// both providers. A physical target remains mutable because it is part of the
+// one global configuration on the same immutable device; an AWS target does
+// not, because sessions are independent resources in an external account.
 func validateImmutableMirrorFields(old, updated *trawlv1alpha1.PortMirror) field.ErrorList {
 	var errs field.ErrorList
 	specPath := field.NewPath("spec")
 
 	if old.Spec.Provider != updated.Spec.Provider {
 		errs = append(errs, field.Forbidden(specPath.Child("provider"),
-			"provider is immutable; delete this PortMirror so its device is reverted, "+
-				"then create one for the new device"))
+			"provider is immutable; delete this PortMirror so its fabric changes are reverted, "+
+				"then create one for the new fabric"))
 	}
-	if old.Spec.DeviceRef.Name != updated.Spec.DeviceRef.Name {
+	if old.Spec.Provider == trawlv1alpha1.MirrorProviderMikroTikRouterOS7 &&
+		deviceRefName(old.Spec.DeviceRef) != deviceRefName(updated.Spec.DeviceRef) {
 		errs = append(errs, field.Forbidden(specPath.Child("deviceRef", "name"),
 			"deviceRef is immutable; repointing it would leave the previous device mirroring "+
 				"with nothing in the cluster recording it. Delete this PortMirror so the device "+
 				"is reverted, then create one for the new device"))
 	}
+	if old.Spec.Provider == trawlv1alpha1.MirrorProviderAWSVPC {
+		if old.Spec.AWS == nil || updated.Spec.AWS == nil {
+			// Spec validation reports the missing scope. Avoid dereferencing it
+			// here so an invalid stored object still receives a bounded answer.
+			return errs
+		}
+		if old.Spec.AWS.AccountID != updated.Spec.AWS.AccountID {
+			errs = append(errs, field.Forbidden(specPath.Child("aws", "accountID"),
+				"AWS account is immutable; changing it could abandon mirror resources in the previous account"))
+		}
+		if old.Spec.AWS.Region != updated.Spec.AWS.Region {
+			errs = append(errs, field.Forbidden(specPath.Child("aws", "region"),
+				"AWS region is immutable; changing it could abandon mirror resources in the previous region"))
+		}
+		if old.Spec.Target != updated.Spec.Target {
+			errs = append(errs, field.Forbidden(specPath.Child("target"),
+				"AWS target is immutable; delete this PortMirror so its owned resources are removed before selecting another target"))
+		}
+	}
 	return errs
+}
+
+func deviceRefName(ref *corev1.LocalObjectReference) string {
+	if ref == nil {
+		return ""
+	}
+	return ref.Name
 }
