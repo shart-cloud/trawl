@@ -193,7 +193,10 @@ func readSnapshot(ctx context.Context, runner sshtransport.Runner) (snapshot, er
 	if err != nil {
 		return snapshot{}, err
 	}
-	rows, err := queryRows(ctx, runner, "/interface ethernet switch port print as-value")
+	// RouterOS omits default false mirror flags from plain as-value output.
+	// detail keeps those fields visible, so a disabled port is not mistaken
+	// for a switch that lacks per-port mirroring.
+	rows, err := queryRows(ctx, runner, "/interface ethernet switch port print detail as-value")
 	if err != nil {
 		return snapshot{}, fmt.Errorf("reading switch ports: %w", err)
 	}
@@ -258,7 +261,10 @@ func readSnapshot(ctx context.Context, runner sshtransport.Runner) (snapshot, er
 }
 
 func readSwitch(ctx context.Context, runner sshtransport.Runner) (string, string, error) {
-	switches, err := queryRows(ctx, runner, "/interface ethernet switch print as-value")
+	// Plain as-value also omits the default mirror-target=none on CRS328.
+	// detail exposes the field needed to distinguish no mirror from an
+	// unsupported switch layout.
+	switches, err := queryRows(ctx, runner, "/interface ethernet switch print detail as-value")
 	if err != nil {
 		return "", "", fmt.Errorf("reading switch layout: %w", err)
 	}

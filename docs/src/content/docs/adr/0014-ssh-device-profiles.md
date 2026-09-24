@@ -48,6 +48,23 @@ wrong host key before a profile query. This is partial transport evidence only;
 see `test/e2e/results/routeros-ssh-chr-2026-09-24.md`. The CRS328 packet and
 recovery acceptance run remains required, so this ADR is still Proposed.
 
+## CRS328 idle-port probe
+
+The 2026-09-24 physical probe used the Vault-synced credential for the
+homelab CRS328 running RouterOS 7.24.2. It found that plain `print as-value`
+omits default mirror fields; the profile now uses `print detail as-value`.
+On link-down ports, pinned SSH readback, wrong-key refusal, all three
+configured directions, zero-write repeat reconciliation, partial-write
+recovery, manual direction drift, and provider revert passed. Independent REST
+readback confirmed the original empty mirror state was restored. See
+`test/e2e/results/routeros-ssh-crs328-2026-09-24.md`.
+
+No isolated connected receiver was available, so no copied packets were
+observed. The cluster has no PortMirror CRD, preventing a finalizer deletion
+test. The temporary SSH pin matched an older local `known_hosts` entry,
+but the entry's custody was not independently verified. This ADR remains
+Proposed until those gates pass.
+
 ## Consequences
 
 A reusable connection method does not imply support for every SSH switch.

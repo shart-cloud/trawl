@@ -38,7 +38,7 @@ func (f *fakeRunner) Run(_ context.Context, command string) ([]byte, error) {
 	switch {
 	case strings.Contains(command, "/system resource print as-value"):
 		return json.Marshal([]map[string]any{{"board-name": f.board, "version": f.version}})
-	case strings.Contains(command, "/interface ethernet switch port print as-value"):
+	case strings.Contains(command, "/interface ethernet switch port print detail as-value"):
 		rows := make([]map[string]any, 0, len(f.ports))
 		for name, p := range f.ports {
 			rows = append(rows, map[string]any{
@@ -47,7 +47,7 @@ func (f *fakeRunner) Run(_ context.Context, command string) ([]byte, error) {
 			})
 		}
 		return json.Marshal(rows)
-	case strings.Contains(command, "/interface ethernet switch print as-value"):
+	case strings.Contains(command, "/interface ethernet switch print detail as-value"):
 		rows := make([]map[string]any, f.switches)
 		for i := range rows {
 			rows[i] = map[string]any{"name": fmt.Sprintf("switch%d", i+1), "mirror-target": f.target}

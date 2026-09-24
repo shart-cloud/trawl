@@ -1,0 +1,22 @@
+# Opt-in only for the homelab CRS328 hardware acceptance run.
+# The cluster has no PortMirror CRD yet; do not include in default kustomization.
+# The device's exact management address is 192.168.0.2.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: controller-manager-routeros-ssh
+  namespace: trawl-system
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/name: trawl
+      app.kubernetes.io/component: controller-manager
+  policyTypes:
+    - Egress
+  egress:
+    - to:
+        - ipBlock:
+            cidr: 192.168.0.2/32
+      ports:
+        - port: 22
+          protocol: TCP
