@@ -31,6 +31,21 @@
       "type": "string",
       "format": "date-time"
     },
+    "delivery_mode": {
+      "enum": ["Live", "Reanalysis"]
+    },
+    "lateness": {
+      "enum": ["WithinBound", "ExceedsBound", "ProducerAhead"]
+    },
+    "analysis_run": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["uid", "content_digest"],
+      "properties": {
+        "uid": {"type": "string", "minLength": 1},
+        "content_digest": {"type": "string", "pattern": "^sha256:[0-9a-f]{64}$"}
+      }
+    },
     "source": {
       "$ref": "#/$defs/source"
     },
@@ -70,6 +85,20 @@
     }
   },
   "allOf": [
+    {
+      "if": {
+        "properties": {"delivery_mode": {"const": "Reanalysis"}},
+        "required": ["delivery_mode"]
+      },
+      "then": {"required": ["analysis_run"]}
+    },
+    {
+      "if": {"required": ["analysis_run"]},
+      "then": {
+        "required": ["delivery_mode"],
+        "properties": {"delivery_mode": {"const": "Reanalysis"}}
+      }
+    },
     {
       "if": {
         "properties": {

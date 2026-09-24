@@ -132,12 +132,12 @@ func TestHighCardinalityFieldsAreStructuredMetadataNotLabels(t *testing.T) {
 	}
 }
 
-func TestPipelinesUseEventTimeNotIngestionTime(t *testing.T) {
-	// An observation's place in an investigation timeline is when the traffic
-	// happened. Using ingestion time would reorder records whenever the
-	// pipeline hiccuped, which is precisely when an analyst is looking.
+func TestObservationCursorUsesPipelineTimeAndAuditUsesRecordTime(t *testing.T) {
+	// Loki range queries index observations by pipeline-entry time so a late
+	// occurrence remains discoverable. The event_time field stays in the
+	// envelope for investigation timelines (ADR-0008).
 	for path, source := range map[string]string{
-		"config/alloy/trawl-observations.alloy": "event_time",
+		"config/alloy/trawl-observations.alloy": "observed_at",
 		"config/alloy/trawl-audit.alloy":        "recorded_at",
 	} {
 		data, err := os.ReadFile(filepath.Join(repoRoot(t), path))

@@ -167,9 +167,8 @@ func TestSchemaRequiresProvenanceFields(t *testing.T) {
 
 func TestZeroTimestampsAreRejectedByNormalizeNotTheSchema(t *testing.T) {
 	// A zero time marshals to 0001-01-01T00:00:00Z, which is a syntactically
-	// valid date-time, so the schema accepts it. Such a record would sit in
-	// Loki dated year 1 - invisible to every dashboard range query and
-	// impossible to place in a timeline.
+	// valid date-time. Zero observed_at would index the record in Loki at
+	// year 1; zero event_time would destroy its occurrence timeline.
 	//
 	// JSON Schema cannot express "a plausible timestamp", so Normalize enforces
 	// it. This test documents that split so nobody assumes schema validation
@@ -393,5 +392,78 @@ func TestDuplicationIsConstrainedToTheStatesTrawlAssigns(t *testing.T) {
 	}
 	if err := schema.Validate(doc); err == nil {
 		t.Error("the schema accepts an arbitrary duplication value")
+	}
+}
+
+func TestOccurrenceAndPipelineTimeMarkersKeepOldRecordsReadable(t *testing.T) {
+	details := observation.Details{DNS: &observation.DNS{Query: "example.com"}}
+	old := envelope(observation.TypeDNS, details)
+	if err := observation.Validate(old); err != nil {
+		t.Fatalf("old v1alpha1 record without additive markers is unreadable: %v", err)
+	}
+
+	delayed := envelope(observation.TypeDNS, details)
+	delayed.ObservedAt = delayed.EventTime.Add(20 * time.Minute)
+	if err := observation.Normalize(delayed); err != nil {
+		t.Fatal(err)
+	}
+	if delayed.DeliveryMode != observation.DeliveryLive ||
+		delayed.Lateness != observation.LatenessExceedsBound ||
+		delayed.LiveTriggerEligible() {
+		t.Fatalf("delayed live record has wrong timing contract: mode=%q lateness=%q eligible=%t",
+			delayed.DeliveryMode, delayed.Lateness, delayed.LiveTriggerEligible())
+	}
+	if err := observation.Validate(delayed); err != nil {
+		t.Fatalf("delayed marker violates schema: %v", err)
+	}
+
+	ahead := envelope(observation.TypeDNS, details)
+	ahead.ObservedAt = ahead.EventTime.Add(-6 * time.Minute)
+	if err := observation.Normalize(ahead); err != nil {
+		t.Fatal(err)
+	}
+	if ahead.Lateness != observation.LatenessProducerAhead || ahead.LiveTriggerEligible() {
+		t.Fatal("producer-ahead clock was not marked and excluded from live capture")
+	}
+
+	future := envelope(observation.TypeDNS, details)
+	future.EventTime = future.EventTime.Add(24 * time.Hour)
+	future.ObservedAt = future.ObservedAt.Add(24 * time.Hour)
+	if future.LiveTriggerEligibleAt(time.Date(2026, 8, 29, 12, 0, 0, 0, time.UTC)) {
+		t.Fatal("a future-dated serialized record was eligible for live capture")
+	}
+}
+
+func TestReanalysisRequiresRunAndContentProvenance(t *testing.T) {
+	details := observation.Details{DNS: &observation.DNS{Query: "example.com"}}
+	replay := envelope(observation.TypeDNS, details)
+	replay.DeliveryMode = observation.DeliveryReanalysis
+	replay.ObservedAt = replay.EventTime.Add(20 * time.Minute)
+	if err := observation.Normalize(replay); err == nil {
+		t.Fatal("reanalysis without a run was accepted")
+	}
+	if err := observation.Validate(replay); err == nil {
+		t.Fatal("schema accepted reanalysis without a run")
+	}
+
+	replay.AnalysisRun = &observation.AnalysisRun{
+		UID: "analysis-uid", ContentDigest: "sha256:" + strings.Repeat("a", 64),
+	}
+	orphanRun := *replay
+	orphanRun.DeliveryMode = ""
+	if err := observation.Validate(&orphanRun); err == nil {
+		t.Fatal("schema accepted an analysis run without an explicit reanalysis mode")
+	}
+	if orphanRun.LiveTriggerEligible() {
+		t.Fatal("an analysis run without a mode was eligible for live capture")
+	}
+	if err := observation.Normalize(replay); err != nil {
+		t.Fatal(err)
+	}
+	if err := observation.Validate(replay); err != nil {
+		t.Fatalf("pinned reanalysis violates schema: %v", err)
+	}
+	if replay.LiveTriggerEligible() {
+		t.Fatal("reanalysis was eligible to authorize a live capture")
 	}
 }

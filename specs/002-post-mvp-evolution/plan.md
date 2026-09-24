@@ -61,7 +61,7 @@ before implementation begins.
 
 ### Platform and security constraints
 
-- **Baseline replacement**: WS3 adds storage providers beyond the MinIO-compatible baseline, and WS5 adds fabric providers beyond MikroTik. Both are additive implementations behind existing interfaces, not baseline replacements, so neither triggers the replacement clause. ADR-0011 and ADR-0014 document them regardless.
+- **Baseline replacement**: WS3 adds storage providers beyond the MinIO-compatible baseline, and WS5 adds fabric providers beyond MikroTik. Both are additive implementations behind existing interfaces, not baseline replacements, so neither triggers the replacement clause. ADR-0011 and ADR-0018 document those provider expansions; ADR-0014 covers the separate SSH mirror profile.
 - **Privileged workloads**: WS2's buffer writer and WS4's kernel-bypass path both request host access. Each requires an explicit capability justification and confinement to the existing privileged namespace and eligible targets. Neither may reuse capture privilege for any other purpose.
 - **API compatibility**: the cumulative changes exceed what `v1alpha1` can absorb compatibly. FR-056 requires one promotion to `v1beta1` with a conversion path. This is the constraint's documented-migration requirement, and it is why the version decision is made in WS1 rather than discovered in WS6.
 - **Credentials**: WS3's workload identity and WS5's per-provider credentials both come from the cluster secret-management boundary. WS7's key material is stricter still — memory-backed and bounded by the run's lifetime.

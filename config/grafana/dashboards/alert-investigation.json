@@ -110,7 +110,7 @@
           }
         }
       ],
-      "description": "Signature detections in range. Start a pivot by copying a Community ID from a record."
+      "description": "Signature detections indexed by pipeline-entry time. Read event_time in each record for when traffic occurred; start a pivot with its Community ID."
     },
     {
       "id": 3,
@@ -137,7 +137,7 @@
           }
         }
       ],
-      "description": "Every record sharing this Community ID. Both analyzers derived it independently from the same packets, so this is a confirmed pairing."
+      "description": "Every record sharing this Community ID. Both analyzers derived it from the same packets. Loki time is pipeline entry; compare event_time fields for the occurrence sequence."
     },
     {
       "id": 4,

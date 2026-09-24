@@ -61,6 +61,7 @@ loki.process "trawl_observations" {
       observation_type = "observation_type",
       source_kind      = "source.kind",
       event_time       = "event_time",
+      observed_at      = "observed_at",
       tap_uid          = "tap.uid",
       tap_namespace    = "tap.namespace",
       tap_name         = "tap.name",
@@ -100,12 +101,15 @@ loki.process "trawl_observations" {
     drop_counter_reason = "unexpected_schema_version"
   }
 
-  // Event time, not ingestion time. An observation's position in an
-  // investigation timeline is when the traffic happened; using ingestion time
-  // would reorder records whenever the pipeline hiccuped.
+  // Index by pipeline-entry time so a delayed occurrence can enter the
+  // bounded alert cursor when it is processed. Investigation timelines use
+  // event_time from the unchanged JSON line (ADR-0008). Keep ties exact: the
+  // cursor distinguishes them by stable observation ID.
   stage.timestamp {
-    source = "event_time"
+    source = "observed_at"
     format = "RFC3339Nano"
+    action_on_failure = "skip"
+    action_on_duplicate_timestamp = "keep"
   }
 
   // The four permitted indexed labels. Adding a fifth requires a measured

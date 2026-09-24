@@ -24,7 +24,7 @@ limitations under the License.
 //
 // Two envelope decisions carry most of the investigative value:
 //
-//   - Both the analyzer's event time and Trawl's observation time are kept.
+//   - Both the analyzer's occurrence time and Trawl's pipeline-entry time are kept.
 //     Producers' clocks drift, and an analyst reconstructing a sequence needs to
 //     see the skew rather than have it silently resolved.
 //   - Community ID is preserved wherever an analyzer derives it. It is what
@@ -37,6 +37,41 @@ import "time"
 // SchemaVersion is the envelope version, stored on every record so a reader can
 // interpret one written by an older sensor.
 const SchemaVersion = "trawl.observation/v1alpha1"
+
+// DeliveryMode distinguishes a first-pass live record from a new analysis of
+// stored traffic. A missing value on an old v1alpha1 record means Live.
+type DeliveryMode string
+
+const (
+	DeliveryLive       DeliveryMode = "Live"
+	DeliveryReanalysis DeliveryMode = "Reanalysis"
+)
+
+// Lateness is an assessment of the distance between source and pipeline
+// clocks. ExceedsBound can mean delayed delivery or producer clock skew;
+// neither explanation is silently asserted as fact.
+type Lateness string
+
+const (
+	LatenessWithinBound   Lateness = "WithinBound"
+	LatenessExceedsBound  Lateness = "ExceedsBound"
+	LatenessProducerAhead Lateness = "ProducerAhead"
+)
+
+// MaximumToleratedLateness bounds live-trigger eligibility. It does not bound
+// evidence retention: old records remain storable and queryable.
+const MaximumToleratedLateness = 5 * time.Minute
+
+// MaximumLiveTriggerAge is the longest an already-normalized observation may
+// wait before it is too stale to authorize a live packet capture. The
+// occurrence/normalization delta above has a separate purpose.
+const MaximumLiveTriggerAge = 15 * time.Minute
+
+// AnalysisRun identifies the offline run and its pinned analyzer content.
+type AnalysisRun struct {
+	UID           string `json:"uid"`
+	ContentDigest string `json:"content_digest"`
+}
 
 // SourceKind identifies which analyzer produced a record.
 type SourceKind string
@@ -259,9 +294,16 @@ type Observation struct {
 	// EventTime is when the analyzer says the traffic happened.
 	EventTime time.Time `json:"event_time"`
 
-	// ObservedAt is when Trawl processed it. Keeping both is what lets an
-	// analyst account for producer clock skew instead of guessing at it.
+	// ObservedAt is when Trawl first normalized this delivery. It is the
+	// pipeline-entry clock, not a claim about when Loki committed the record.
+	// Keeping both clocks lets an analyst see delay or producer clock skew.
 	ObservedAt time.Time `json:"observed_at"`
+
+	// DeliveryMode and Lateness are additive in v1alpha1. Old stored records
+	// omit them and retain their original event and observation timestamps.
+	DeliveryMode DeliveryMode `json:"delivery_mode,omitempty"`
+	Lateness     Lateness     `json:"lateness,omitempty"`
+	AnalysisRun  *AnalysisRun `json:"analysis_run,omitempty"`
 
 	Source Source `json:"source"`
 	Tap    *Tap   `json:"tap,omitempty"`
@@ -271,6 +313,32 @@ type Observation struct {
 
 	Flow    *Flow   `json:"flow,omitempty"`
 	Details Details `json:"details"`
+}
+
+// LiveTriggerEligible reports whether this first-pass observation is recent
+// enough to authorize a live packet capture. It checks timestamps directly so
+// a decoded Loki line cannot bypass the gate by omitting or lying about its
+// derived lateness marker.
+func (o *Observation) LiveTriggerEligible() bool {
+	if o == nil || o.EventTime.IsZero() || o.ObservedAt.IsZero() || o.AnalysisRun != nil {
+		return false
+	}
+	if o.DeliveryMode != "" && o.DeliveryMode != DeliveryLive {
+		return false
+	}
+	delay := o.ObservedAt.Sub(o.EventTime)
+	return delay <= MaximumToleratedLateness && delay >= -MaximumToleratedLateness
+}
+
+// LiveTriggerEligibleAt also refuses a serialized observation whose
+// pipeline-entry time is too old or implausibly far ahead of the worker clock,
+// even if its source and pipeline timestamps were close when produced.
+func (o *Observation) LiveTriggerEligibleAt(now time.Time) bool {
+	if !o.LiveTriggerEligible() {
+		return false
+	}
+	age := now.Sub(o.ObservedAt)
+	return age <= MaximumLiveTriggerAge && age >= -MaximumToleratedLateness
 }
 
 // TypeOf returns the observation type implied by the populated details body,

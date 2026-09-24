@@ -253,6 +253,12 @@ type policyWindow struct {
 // cannot tell that from an empty result, and the two mean opposite things: one
 // is quiet traffic and the other is monitoring that has stopped.
 func (e *PolicyEngine) Evaluate(ctx context.Context, obs *observation.Observation) ([]PolicyResult, error) {
+	// Live capture cannot recover packets from an old occurrence, and an
+	// offline analysis pass must not spend a policy's current rate budget.
+	// The envelope marker is checked against timestamps, not trusted alone.
+	if !obs.LiveTriggerEligibleAt(e.now()) {
+		return nil, nil
+	}
 	triggerType, ok := triggerTypeFor(obs)
 	if !ok {
 		// A record no trigger type is defined against - a Zeek connection, a

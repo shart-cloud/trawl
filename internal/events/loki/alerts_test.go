@@ -18,11 +18,14 @@ package loki_test
 
 import (
 	"context"
+	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -228,5 +231,57 @@ func TestATruncatedPageIsReportedSoTheGapIsVisible(t *testing.T) {
 
 	if !got.Truncated {
 		t.Error("a full page was not reported as truncated")
+	}
+}
+
+func TestAThousandOutOfOrderOccurrencesAdvanceAndReplayThePipelineTimeCursor(t *testing.T) {
+	base := time.Date(2026, 9, 9, 22, 0, 0, 0, time.UTC)
+	row := func(id string, occurred, observed time.Time) string {
+		line, err := json.Marshal(observation.Observation{
+			ID: id, EventTime: occurred, ObservedAt: observed,
+		})
+		if err != nil {
+			t.Fatalf("encoding fixture: %v", err)
+		}
+		return fmt.Sprintf("[%q,%q]", strconv.FormatInt(observed.UnixNano(), 10), string(line))
+	}
+	values := make([]string, 0, 1000)
+	for i := range 1000 {
+		observed := base.Add(time.Duration(i) * time.Millisecond)
+		occurred := observed
+		if i%2 == 0 {
+			occurred = observed.Add(-20 * time.Minute)
+		}
+		values = append(values, row(fmt.Sprintf("record-%04d", i), occurred, observed))
+	}
+	body := `{"data":{"result":[{"values":[` + strings.Join(values, ",") + `]}]}}`
+	server := serveBody(t, http.StatusOK, body)
+	client := loki.NewClient(server.URL, "", server.Client())
+	client.Limit = 1001
+	result, err := client.Alerts(context.Background(), base, base.Add(time.Minute))
+	if err != nil {
+		t.Fatalf("querying out-of-order batch: %v", err)
+	}
+	if len(result.Rows) != 1000 || result.Truncated {
+		t.Fatalf("got %d rows, truncated=%t; want all 1000", len(result.Rows), result.Truncated)
+	}
+	var cursor loki.Cursor
+	for _, got := range result.Rows {
+		if cursor.Handled(got.ID) {
+			t.Fatalf("fresh row %q was suppressed", got.ID)
+		}
+		cursor.Advance(got.Timestamp, got.ID)
+	}
+	if !cursor.Timestamp.Equal(base.Add(999 * time.Millisecond)) {
+		t.Fatalf("pipeline cursor = %s, want last entry time", cursor.Timestamp)
+	}
+	redelivery, err := client.Alerts(context.Background(), base, base.Add(time.Minute))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, got := range redelivery.Rows {
+		if !cursor.Handled(got.ID) {
+			t.Fatalf("redelivered row %q was not suppressed", got.ID)
+		}
 	}
 }

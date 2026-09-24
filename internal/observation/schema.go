@@ -156,10 +156,9 @@ func Normalize(obs *Observation) error {
 	}
 
 	// A zero time marshals to 0001-01-01T00:00:00Z, which is a syntactically
-	// valid date-time, so the schema accepts it. The record would then sit in
-	// Loki dated year 1: invisible to every dashboard range query, and
-	// impossible to place in a timeline. JSON Schema cannot express "a
-	// plausible timestamp", so it is checked here.
+	// valid date-time. A zero observed_at would index the record in Loki at
+	// year 1; a zero event_time would make its occurrence timeline meaningless.
+	// JSON Schema cannot express a plausible timestamp, so check both here.
 	if obs.EventTime.IsZero() {
 		return errors.New("observation has no event time")
 	}
@@ -167,5 +166,28 @@ func Normalize(obs *Observation) error {
 		return errors.New("observation has no observation time")
 	}
 
+	switch obs.DeliveryMode {
+	case "":
+		obs.DeliveryMode = DeliveryLive
+	case DeliveryLive, DeliveryReanalysis:
+	default:
+		return errors.New("observation has an unknown delivery mode")
+	}
+	if obs.DeliveryMode == DeliveryReanalysis {
+		if obs.AnalysisRun == nil || obs.AnalysisRun.UID == "" || obs.AnalysisRun.ContentDigest == "" {
+			return errors.New("reanalysis observation has no run identity or content digest")
+		}
+	} else if obs.AnalysisRun != nil {
+		return errors.New("live observation cannot claim an analysis run")
+	}
+	delay := obs.ObservedAt.Sub(obs.EventTime)
+	switch {
+	case delay > MaximumToleratedLateness:
+		obs.Lateness = LatenessExceedsBound
+	case delay < -MaximumToleratedLateness:
+		obs.Lateness = LatenessProducerAhead
+	default:
+		obs.Lateness = LatenessWithinBound
+	}
 	return nil
 }

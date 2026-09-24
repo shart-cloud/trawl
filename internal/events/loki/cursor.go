@@ -16,11 +16,10 @@ limitations under the License.
 
 // Package loki reads Suricata alerts back out of the observation pipeline.
 //
-// The pipeline writes each observation with its event_time as the Loki
-// timestamp, not its ingestion time, so records are ordered by the producer's
-// clock. Everything about the cursor follows from that: producers are not
-// ordered relative to each other, so resuming means overlapping and suppressing
-// rather than seeking to an exact offset.
+// The pipeline writes each observation with its observed_at as the Loki
+// timestamp. This is Trawl's pipeline-entry clock, while event_time remains
+// the occurrence clock for investigation (ADR-0008). Delivery can still be
+// delayed or tied, so resuming overlaps and suppresses by stable identity.
 package loki
 
 import (
@@ -37,13 +36,12 @@ import (
 //
 // The zero value is a cursor that has seen nothing.
 type Cursor struct {
-	// Timestamp is the newest event time handled so far. It only moves
-	// forward - a record written late, with an older event time, is handled but
-	// does not drag the resume point back, or every poll would re-read a
-	// widening window.
+	// Timestamp is the newest pipeline-entry time handled so far. It only
+	// moves forward; a delayed write with an older timestamp cannot drag the
+	// resume point back into a widening window.
 	Timestamp time.Time
 
-	// Handled identities, mapped to the event time they carried so the set can
+	// Handled identities, mapped to the pipeline-entry time they carried so the set can
 	// be pruned to the overlap window rather than growing without bound.
 	seen map[string]time.Time
 }
@@ -64,7 +62,7 @@ func (c *Cursor) Advance(at time.Time, id string) {
 //
 // Identity, not time, is what decides. "Older than the cursor" cannot mean
 // "already handled": the reason the query overlaps at all is that a record with
-// an older event time can be written after a newer one, and treating age as
+// an older pipeline timestamp can be written after a newer one, and treating age as
 // proof of handling would discard exactly the alerts the overlap exists to
 // catch.
 func (c Cursor) Handled(id string) bool {
@@ -104,10 +102,9 @@ func (c Cursor) QueryStart(overlap time.Duration) time.Time {
 	return c.Timestamp.Add(-overlap)
 }
 
-// Lag is how far behind the newest handled record the worker is running.
-//
-// It separates "keeping up with quiet traffic" from "falling behind and not
-// noticing", which look identical from the outside: both produce few captures.
+// Lag is the age of the newest handled alert. A quiet source can produce a
+// large value even when polling is healthy; use poll success and source-gap
+// status to judge worker liveness.
 func (c Cursor) Lag(now time.Time) time.Duration {
 	if c.Timestamp.IsZero() {
 		return 0
@@ -122,14 +119,17 @@ func (c Cursor) Lag(now time.Time) time.Duration {
 // when the first overlap re-delivers records already handled and every one of
 // them re-triggers its policy - restarting the worker would manufacture
 // duplicate captures, which is what the cursor exists to prevent.
+const cursorClock = "observed_at"
+
 type persistedCursor struct {
+	Clock     string               `json:"clock"`
 	Timestamp time.Time            `json:"timestamp"`
 	Seen      map[string]time.Time `json:"seen,omitempty"`
 }
 
 // MarshalJSON encodes the cursor for persistence.
 func (c Cursor) MarshalJSON() ([]byte, error) {
-	return json.Marshal(persistedCursor{Timestamp: c.Timestamp, Seen: c.seen})
+	return json.Marshal(persistedCursor{Clock: cursorClock, Timestamp: c.Timestamp, Seen: c.seen})
 }
 
 // UnmarshalJSON restores a persisted cursor.
@@ -137,6 +137,13 @@ func (c *Cursor) UnmarshalJSON(data []byte) error {
 	var p persistedCursor
 	if err := json.Unmarshal(data, &p); err != nil {
 		return err
+	}
+	// An untagged cursor used event_time. Reusing that high-water mark after
+	// the pipeline clock changed could skip late observations. Reset to the
+	// bounded lookback; Resume reports the uncovered gap.
+	if p.Clock != cursorClock {
+		*c = Cursor{seen: map[string]time.Time{}}
+		return nil
 	}
 	c.Timestamp = p.Timestamp
 	c.seen = p.Seen
@@ -146,11 +153,10 @@ func (c *Cursor) UnmarshalJSON(data []byte) error {
 	return nil
 }
 
-// Prune drops identities that have fallen out of the overlap window.
-//
-// Without it the set grows for as long as the worker runs. Anything older than
-// the window cannot be returned by the next query, so remembering it buys
-// nothing.
+// Prune drops identities outside the query overlap. The overlap measures
+// delivery disorder and must be sized independently of occurrence lateness.
+// Keeping the identities longer would grow the persisted ConfigMap without
+// making a finite query page any more complete.
 func (c *Cursor) Prune(overlap time.Duration) {
 	cutoff := c.Timestamp.Add(-overlap)
 	for id, at := range c.seen {

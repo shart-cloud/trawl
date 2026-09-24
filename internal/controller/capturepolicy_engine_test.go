@@ -22,6 +22,7 @@ import (
 	"fmt"
 	"reflect"
 	"strconv"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -546,7 +547,8 @@ func TestHubbleCaptureIdentityDoesNotChangeWhenRedeliveryCrossesACooldownBoundar
 
 	first := only(t, f.evaluate(t, drop()))
 	replayed := only(t, f.evaluate(t, drop(func(o *observation.Observation) {
-		o.ObservedAt = o.ObservedAt.Add(10 * time.Minute)
+		// Exactly at the live lateness bound, after the five-minute bucket edge.
+		o.ObservedAt = o.ObservedAt.Add(5 * time.Minute)
 	})))
 
 	if first.Outcome != OutcomeCreated {
@@ -559,6 +561,9 @@ func TestHubbleCaptureIdentityDoesNotChangeWhenRedeliveryCrossesACooldownBoundar
 		t.Errorf("redelivery names capture %q, want original %q", replayed.CaptureName, first.CaptureName)
 	}
 
+	// Advance the worker clock with the new event. A future-dated record
+	// presented to the old clock must not authorize a capture.
+	f.engine.Now = func() time.Time { return evaluatedAt.Add(10 * time.Minute) }
 	newOccurrence := only(t, f.evaluate(t, drop(func(o *observation.Observation) {
 		o.ID = "genuinely-later-flow"
 		o.EventTime = o.EventTime.Add(10 * time.Minute)
@@ -1351,5 +1356,61 @@ func TestAFailedCaptureAndASucceededOneDoNotClaimTheSameLedgerIdentity(t *testin
 	if got.Err != nil {
 		t.Errorf("recording the successful outcome reported %v; it claims the same "+
 			"ledger identity as the earlier failure", got.Err)
+	}
+}
+
+func TestLateAndReanalysisRecordsCannotSpendLiveCaptureBudget(t *testing.T) {
+	p := suricataPolicy()
+	tap := activeTap()
+	fixture := newEngine(t, p, tap)
+
+	for i := range 1000 {
+		obs := alert(func(o *observation.Observation) {
+			o.ID = fmt.Sprintf("old-%04d", i)
+			o.EventTime = evaluatedAt.Add(-20 * time.Minute)
+			o.ObservedAt = evaluatedAt.Add(time.Duration(i) * time.Millisecond)
+			if i%2 == 0 {
+				o.DeliveryMode = observation.DeliveryReanalysis
+				o.AnalysisRun = &observation.AnalysisRun{
+					UID: "analysis-run", ContentDigest: "sha256:" + strings.Repeat("a", 64),
+				}
+			}
+		})
+		results, err := fixture.engine.Evaluate(context.Background(), obs)
+		if err != nil || len(results) != 0 {
+			t.Fatalf("old record %d produced results=%v error=%v", i, results, err)
+		}
+	}
+	jobs := &trawlv1alpha1.CaptureJobList{}
+	if err := fixture.client.List(context.Background(), jobs); err != nil {
+		t.Fatal(err)
+	}
+	if len(jobs.Items) != 0 || len(fixture.audit.records) != 0 {
+		t.Fatalf("old batch produced %d captures and %d audit intents", len(jobs.Items), len(fixture.audit.records))
+	}
+
+	// A first-pass event within the bound remains eligible; the safety gate
+	// must not turn all policy evaluation off.
+	results, err := fixture.engine.Evaluate(context.Background(), alert())
+	if err != nil || len(results) == 0 || results[0].Outcome != OutcomeCreated {
+		t.Fatalf("current live alert produced results=%v error=%v", results, err)
+	}
+}
+
+func TestASerializedOldAlertCannotCreateANewLiveCapture(t *testing.T) {
+	fixture := newEngine(t, activeTap(), suricataPolicy())
+	old := alert(func(o *observation.Observation) {
+		o.EventTime = evaluatedAt.Add(-20 * time.Minute)
+		o.ObservedAt = o.EventTime.Add(time.Second)
+	})
+	if !old.LiveTriggerEligible() {
+		t.Fatal("fixture should look live at the original normalization time")
+	}
+	results, err := fixture.engine.Evaluate(context.Background(), old)
+	if err != nil || len(results) != 0 {
+		t.Fatalf("stale serialized alert produced results=%v error=%v", results, err)
+	}
+	if jobs := fixture.jobs(t); len(jobs) != 0 {
+		t.Fatalf("stale serialized alert created %d captures", len(jobs))
 	}
 }

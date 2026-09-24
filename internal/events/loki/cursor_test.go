@@ -25,12 +25,9 @@ import (
 )
 
 func TestTheCursorResumesBeforeTheLastRecordItSaw(t *testing.T) {
-	// Loki orders by the pipeline's timestamp, which is event_time - the
-	// producer's clock, not ingestion order. A record can therefore be written
-	// with a timestamp slightly older than one already returned, and resuming
-	// exactly at the last timestamp would step over it. Resuming a little
-	// earlier and suppressing what was already handled trades duplicate work,
-	// which is cheap, for missed alerts, which are not recoverable.
+	// Loki orders by the pipeline-entry timestamp. A delayed write may still
+	// carry a timestamp slightly older than the newest entry already handled,
+	// so the cursor overlaps and suppresses repeated IDs.
 	at := time.Date(2026, 9, 9, 21, 37, 59, 0, time.UTC)
 
 	var cursor loki.Cursor
@@ -39,7 +36,7 @@ func TestTheCursorResumesBeforeTheLastRecordItSaw(t *testing.T) {
 	start := cursor.QueryStart(30 * time.Second)
 
 	if !start.Equal(at.Add(-30 * time.Second)) {
-		t.Errorf("query start = %s, want %s", start, at.Add(-30*time.Second))
+		t.Errorf("query start = %s, want %s", start, at.Add(-5*time.Minute))
 	}
 }
 
@@ -49,8 +46,8 @@ func TestTheOverlapSuppressesDuplicatesButNotLateArrivals(t *testing.T) {
 	//
 	// Re-querying the overlap returns records already handled; delivering them
 	// again would re-trigger their policies. But the reason the overlap exists
-	// is that a record with an older event_time can be written after one with a
-	// newer one, so "older than the cursor" cannot mean "already handled" -
+	// is that a record with an older observed_at can be written after one with
+	// a newer one, so "older than the cursor" cannot mean "already handled" -
 	// that rule would discard exactly the alerts the overlap is there to catch.
 	//
 	// Identity is what separates them: suppress what was seen, deliver what was
@@ -65,7 +62,7 @@ func TestTheOverlapSuppressesDuplicatesButNotLateArrivals(t *testing.T) {
 		t.Error("a record already handled was not recognised on re-delivery")
 	}
 
-	// Written late, with an event time inside the overlap but behind the
+	// Written late, with a pipeline-entry time inside the overlap but behind the
 	// cursor. Never seen, so it must be delivered.
 	if cursor.Handled("alert-late") {
 		t.Error("a record never handled was suppressed as a duplicate")
@@ -77,8 +74,8 @@ func TestTheOverlapSuppressesDuplicatesButNotLateArrivals(t *testing.T) {
 
 	// A late record must not drag the resume point backwards, or every
 	// subsequent poll re-reads a widening window.
-	if got := cursor.QueryStart(overlap); !got.Equal(at.Add(-overlap)) {
-		t.Errorf("query start moved to %s after a late record; want %s", got, at.Add(-overlap))
+	if got := cursor.QueryStart(overlap); !got.Equal(at.Add(-30 * time.Second)) {
+		t.Errorf("query start moved to %s after a late record; want %s", got, at.Add(-5*time.Minute))
 	}
 }
 
@@ -134,7 +131,7 @@ func TestAnIntactCursorResumesFromItsOverlapAndReportsNoGap(t *testing.T) {
 	start, gap := cursor.Resume(now, 30*time.Second, 15*time.Minute)
 
 	if !start.Equal(at.Add(-30 * time.Second)) {
-		t.Errorf("resumed at %s, want %s", start, at.Add(-30*time.Second))
+		t.Errorf("resumed at %s, want %s", start, at.Add(-5*time.Minute))
 	}
 	if gap {
 		t.Error("an intact cursor reported a gap")
@@ -170,7 +167,7 @@ func TestPruningBoundsTheIdentitySet(t *testing.T) {
 	overlap := 30 * time.Second
 
 	var cursor loki.Cursor
-	cursor.Advance(at.Add(-5*time.Minute), "ancient")
+	cursor.Advance(at.Add(-6*time.Minute), "ancient")
 	cursor.Advance(at, "current")
 
 	cursor.Prune(overlap)
@@ -218,9 +215,8 @@ func TestTheCursorSurvivesASerializationRoundTrip(t *testing.T) {
 }
 
 func TestLagIsMeasuredFromTheNewestRecordHandled(t *testing.T) {
-	// Lag is how far behind the alert stream the worker is running. It is the
-	// signal that distinguishes "keeping up with quiet traffic" from "falling
-	// behind and not noticing", which otherwise look the same from the outside.
+	// This is the age of the newest handled record, not a worker liveness
+	// claim. A healthy quiet source can have a large age.
 	now := time.Date(2026, 9, 9, 22, 0, 0, 0, time.UTC)
 
 	var cursor loki.Cursor
@@ -228,5 +224,38 @@ func TestLagIsMeasuredFromTheNewestRecordHandled(t *testing.T) {
 
 	if got := cursor.Lag(now); got != 90*time.Second {
 		t.Errorf("lag = %s, want 90s", got)
+	}
+}
+
+func TestAnOldEventTimeCursorResetsAndReportsTheCoverageGap(t *testing.T) {
+	// The pre-WS1 ConfigMap had no clock field. Its high-water mark was an
+	// occurrence time and cannot be resumed as a pipeline-entry time.
+	old := []byte(`{"timestamp":"2026-09-09T21:59:30Z","seen":{"alert-a":"2026-09-09T21:59:30Z"}}`)
+	var cursor loki.Cursor
+	if err := json.Unmarshal(old, &cursor); err != nil {
+		t.Fatalf("reading the legacy cursor: %v", err)
+	}
+	if !cursor.Timestamp.IsZero() || cursor.Handled("alert-a") {
+		t.Fatal("the legacy event-time position was reused after the clock change")
+	}
+	now := time.Date(2026, 9, 9, 22, 0, 0, 0, time.UTC)
+	start, gap := cursor.Resume(now, 30*time.Second, 15*time.Minute)
+	if !gap || !start.Equal(now.Add(-15*time.Minute)) {
+		t.Fatalf("legacy cursor resumed at %s with gap=%t; want bounded reset and gap", start, gap)
+	}
+}
+
+func TestTheCursorRetainsIdentitiesOnlyInsideTheQueryOverlap(t *testing.T) {
+	at := time.Date(2026, 9, 9, 22, 0, 0, 0, time.UTC)
+	var cursor loki.Cursor
+	cursor.Advance(at.Add(-20*time.Second), "inside")
+	cursor.Advance(at.Add(-4*time.Minute), "outside")
+	cursor.Advance(at, "current")
+	cursor.Prune(30 * time.Second)
+	if !cursor.Handled("inside") || cursor.Handled("outside") {
+		t.Fatal("identity retention does not match the query overlap")
+	}
+	if start := cursor.QueryStart(30 * time.Second); !start.Equal(at.Add(-30 * time.Second)) {
+		t.Fatalf("query starts at %s, want thirty-second overlap", start)
 	}
 }

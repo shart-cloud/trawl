@@ -458,7 +458,7 @@ This program does **not** include:
 
 ### Key Entities
 
-- **Observation envelope**: The normative record every analyzer output is normalized into. Gains a separate occurrence time and ingestion time, a lateness marker, and a re-analysis indicator.
+- **Observation envelope**: The normative record every analyzer output is normalized into. Already has separate `event_time` and `observed_at`; WS1 fixes their clock contract and adds a lateness marker and re-analysis indicator without renaming stored fields.
 - **Continuous buffer**: A bounded, continuously written store of recent packets held at a traffic source. Characterized by its size budget, the span of time it currently retains, and its displacement behaviour.
 - **Extraction window**: A requested time span against a buffer. Carries both the requested span and the span actually covered, and resolves to a complete, truncated, or expired outcome.
 - **Analysis run**: An execution of a pinned analyzer over a defined source, optionally with key material, producing observations and a ledger record.
@@ -500,7 +500,7 @@ This program does **not** include:
 - Workstreams become separate feature directories; this specification governs their ordering and their shared constraints, not their internal design.
 - The recommended sequence assumes the dependency graph is binding: the time model precedes the buffer, the buffer precedes late flow sources and flow-addressable retrieval, the storage interface revision precedes the second provider, and the device-contention rule precedes additional fabric providers.
 - Cloud mirroring is independent of the rest of the graph and is pulled earlier under D-001 without disturbing the other orderings.
-- Capture rate limiting and cooldown accounting are expected to run on ingestion time rather than occurrence time, because their purpose is bounding load on the cluster now. This is recorded as the working assumption for FR-008's decision and is subject to the ADR that settles it.
+- ADR-0008 assigns CaptureJob request time to hourly rate accounting, pipeline-entry time to delivery cursors and Hubble threshold windows, and stable occurrence time to Hubble capture identity. A reanalysis or stale observation cannot authorize a live capture.
 - The dedicated buffer writer is the expected outcome over reusing an analyzer's own packet logging, because the buffer becomes the system's evidence substrate rather than one analyzer's feature. Prototyping the analyzer-owned version first to learn the ergonomics is acceptable provided it is discarded.
 - Whether an analyzer retains flow state across sequentially submitted stored files is unverified and materially affects the segment-boundary design. It is treated as unverified until tested.
 - Storage providers beyond the MVP's are assumed to be the two major alternatives; a provider requiring a fundamentally different evidence model is out of scope.

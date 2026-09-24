@@ -40,6 +40,14 @@ SSH-capable switches.
    Accepted. The run must show real copied packets, direction changes,
    idempotent reconcile, host-key refusal, and verified revert.
 
+## Lab probe
+
+A 2026-09-24 CHR 7.24.4 KubeVirt probe exercised the production provider over
+pinned-key SSH. It refused the CHR board for read and configure and refused a
+wrong host key before a profile query. This is partial transport evidence only;
+see `test/e2e/results/routeros-ssh-chr-2026-09-24.md`. The CRS328 packet and
+recovery acceptance run remains required, so this ADR is still Proposed.
+
 ## Consequences
 
 A reusable connection method does not imply support for every SSH switch.

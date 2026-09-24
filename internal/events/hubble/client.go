@@ -363,6 +363,10 @@ func (c *Client) accept(flow *flowpb.Flow) (*observation.Observation, bool) {
 		c.reportReject(RejectUnparseable)
 		return nil, false
 	}
+	if err := observation.Normalize(obs); err != nil {
+		c.reportReject(RejectSchema)
+		return nil, false
+	}
 	if err := observation.Validate(obs); err != nil {
 		// The error quotes the offending instance, which for a flow includes
 		// addresses. Only the reason is reported.

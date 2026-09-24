@@ -1,4 +1,6 @@
 # Reviewed LogQL templates for Trawl's investigation views.
+# Loki range selectors use observed_at (pipeline-entry time). The JSON
+# event_time field remains the occurrence clock for an investigation.
 #
 # Every query filters on the four indexed labels first and only then on
 # structured metadata. That order matters: Loki selects streams by label before
@@ -106,7 +108,8 @@ sum by (source_kind) (
   | (source_ip = "$source_ip" and destination_ip = "$destination_ip")
     or (source_ip = "$destination_ip" and destination_ip = "$source_ip")
 
-# flow_timeline: everything Trawl saw for one flow, ordered by event time.
+# flow_timeline: find a flow by pipeline-entry time, then sort the returned
+# event_time values for its occurrence timeline (ADR-0008).
 {service_name="trawl-observation", cluster="$cluster"}
   | community_id = "$community_id" or zeek_uid = "$zeek_uid"
 

@@ -263,27 +263,26 @@ Three subsystems assume monotonic near-now arrival:
 
 ### The change
 
-Split `eventTime` from `ingestTime` in the `trawl.observation/v1alpha1`
-envelope, and make every consumer state which one it uses and why.
+The v1alpha1 envelope already has `event_time` and `observed_at`.
+[ADR-0008](/adr/0008-observation-time-and-replay/) fixes their occurrence and
+pipeline-entry meanings and assigns clocks to consumers. Loki indexing and its
+alert cursor move to `observed_at`; analysts retain `event_time` in the line.
+Offline reanalysis must carry explicit provenance before it can emit records.
+The compatibility rules in [ADR-0001](/adr/0001-normalized-observation-envelope/)
+still govern any additive envelope revision.
 
-This is a versioned schema change to the normative envelope, so it is governed
-by [ADR-0001](/adr/0001-normalized-observation-envelope/)'s compatibility rules.
-Doing it now, while there are exactly two producers and a known set of
-consumers, is a contained change. Doing it after the ring buffer, cloud flow
-ingestion and flow-addressable retrieval all depend on the current shape is a
-migration.
+### Decided clocks and remaining gate
 
-### Decisions this forces
+[ADR-0008](/adr/0008-observation-time-and-replay/) assigns request time to
+rate limits, pipeline-entry time to the Loki cursor and Hubble threshold, and
+occurrence time to investigation and stable Hubble identity. Live signatures
+and Hubble flows more than five minutes behind are suspected delayed or skewed;
+that diagnostic bound does not truncate evidence. Offline records need explicit
+run and content provenance before they can be produced or trigger captures.
 
-1. **Do rate limits and cooldowns run on event time or ingest time?** Probably
-   ingest, because their purpose is protecting the cluster from capture storms,
-   which is a now-problem. That should be written down rather than inherited.
-2. **Is a replayed observation distinguishable from a live one?** It should be.
-   An analyst pivoting from a dashboard needs to know whether a record is
-   first-pass live output or the product of a re-analysis with a different
-   ruleset version.
-3. **What is the maximum tolerated lateness before a record is marked as such?**
-   Needs a bound, because an unbounded one means the dedup window is unbounded.
+A live Alloy/Loki out-of-order batch and a bounded-backlog exercise remain the
+acceptance gate for the new cursor clock. They cannot be replaced by a schema
+unit test.
 
 ### Gate
 
@@ -683,13 +682,11 @@ Cumulatively this plan adds or changes:
 - Key material types (Workstream 7)
 - A versioned change to the `trawl.observation` envelope (Workstream 1)
 
-That is a `v1alpha1` → `v1beta1` move with a conversion webhook, hub-and-spoke,
-`v1alpha1` as hub. `AGENTS.md` already carries the kubebuilder instructions for
-it, unused.
-
-Deciding this now means these land as one deliberate version bump. Deciding it
-later means eight alpha mutations that each break someone's manifests, and a
-conversion webhook written under pressure against a shape nobody planned.
+The observation envelope and Kubernetes CRDs have separate versions.
+[ADR-0017](/adr/0017-api-version-conversion/) keeps `trawl.cloud/v1alpha1`
+while its changes are additive. The first breaking CRD change needs a tested
+`v1beta1` storage/conversion hub and lossless old-version round trips; the
+current `v1alpha1` types are not a suitable future-field hub.
 
 ## Dependency graph and sequencing
 
@@ -731,7 +728,8 @@ Following ADR-0001 through 0007, the next numbers:
 | 0011 | Storage interface portability: the write-once guarantee all backends must hold, and what is refused rather than weakened | WS3 |
 | 0012 | AF_XDP constraints: mirror-only, achieved-mode reporting, fallback semantics | WS4b |
 | 0013 | Time-bound Pod UID attribution, provenance, unknown states, and a node-local eBPF/cgroup feasibility gate; supersedes sidecar injection | WS4a |
-| 0014 | SSH device profiles and host-key custody; amend for cloud credentials, filter scope, and cost visibility before WS5b | WS5a, WS5b |
+| 0014 | SSH device profiles and CRS328 hardware acceptance | WS5a |
+| 0018 | Cloud fabric credentials, filter scope, and cost visibility | WS5b |
 | 0015 | Late-arriving flow sources: watermarks, idempotency, and whether cloud flows are observations or a sibling type | WS6 |
 | 0016 | Key material custody: forms supported, memory-backed mounts, ledger obligations, the `decryption-analyst` grant | WS7 |
 | 0017 | API promotion to `v1beta1` and the conversion strategy | API versioning |
