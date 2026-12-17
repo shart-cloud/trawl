@@ -117,7 +117,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        binary: [controller-manager, sensor-agent, event-worker, capture-reporter, artifact-gateway]
+        binary: [controller-manager, sensor-agent, event-worker, capture-reporter, artifact-gateway, dataset-pilot]
     steps:
       - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
         with:
@@ -375,7 +375,7 @@ jobs:
           version="${{ needs.meta.outputs.version }}"
           : > digests.txt
           for image in controller-manager sensor-agent event-worker capture-runner \
-                       capture-reporter content-init zeek suricata; do
+                       capture-reporter content-init dataset-pilot zeek suricata; do
             ref="${REGISTRY}/${NAMESPACE}/${image}:${version}"
             if digest="$(docker buildx imagetools inspect "$ref" --format '{{json .Manifest.Digest}}' 2>/dev/null | tr -d '"')"; then
               echo "${image}=${REGISTRY}/${NAMESPACE}/${image}@${digest}" | tee -a digests.txt

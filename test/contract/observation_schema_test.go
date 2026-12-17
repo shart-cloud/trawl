@@ -17,7 +17,10 @@ limitations under the License.
 package contract
 
 import (
+	"bytes"
 	"encoding/json"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -25,6 +28,21 @@ import (
 	trawlv1alpha1 "trawl.cloud/trawl/api/v1alpha1"
 	"trawl.cloud/trawl/internal/observation"
 )
+
+func TestV1Alpha2EmbeddedSchemaMatchesTheApprovedPilotContract(t *testing.T) {
+	contract, err := os.ReadFile(filepath.Join(
+		repoRoot(t), "specs", "004-stratosphere-dataset-pilot", "contracts", "observation-v1alpha2.schema.json",
+	))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(contract, observation.SchemaV1Alpha2JSON()) {
+		t.Fatal("embedded v1alpha2 schema differs from the approved pilot contract")
+	}
+	if _, err := observation.SchemaV1Alpha2(); err != nil {
+		t.Fatalf("v1alpha2 schema does not compile: %v", err)
+	}
+}
 
 // The envelope is what dashboards, LogQL templates, and the trigger worker all
 // read. These tests hold it to the published schema for every subtype, and

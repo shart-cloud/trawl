@@ -246,6 +246,13 @@ type policyWindow struct {
 // cannot tell that from an empty result, and the two mean opposite things: one
 // is quiet traffic and the other is monitoring that has stopped.
 func (e *PolicyEngine) Evaluate(ctx context.Context, obs *observation.Observation) ([]PolicyResult, error) {
+	// A dataset delivery must not arm a policy, enter deduplication, or spend
+	// cooldown/rate budget. Check the explicit schema marker before even listing
+	// policies, so a permissive decoder cannot turn a v1alpha2 replay
+	// into a v1alpha1 live trigger by discarding its new origin fields.
+	if !obs.LiveTriggerEligibleAt(e.now()) {
+		return nil, nil
+	}
 	triggerType, ok := triggerTypeFor(obs)
 	if !ok {
 		// A record no trigger type is defined against - a Zeek connection, a

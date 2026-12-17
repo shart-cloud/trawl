@@ -178,6 +178,31 @@ spec:
     kind: Issuer
     name: ca-issuer
 ---
+# The offline dataset Job's only credential outside its two object-store
+# capabilities. It can submit bounded records to the mTLS sink but cannot read
+# or write the audit ledger bucket itself (ADR-0018).
+apiVersion: cert-manager.io/v1
+kind: Certificate
+metadata:
+  name: dataset-pilot-audit-client
+  namespace: system
+spec:
+  secretName: dataset-pilot-audit-client
+  commonName: trawl-dataset-pilot.trawl-system.svc
+  duration: 2160h # 90 days
+  renewBefore: 720h # 30 days
+  privateKey:
+    algorithm: ECDSA
+    size: 384
+    rotationPolicy: Always
+  usages:
+    - digital signature
+    - key encipherment
+    - client auth
+  issuerRef:
+    kind: Issuer
+    name: ca-issuer
+---
 # The artifact gateway's serving certificate.
 #
 # Deferred from Slice B0 on purpose: it needs the Service DNS name, and the

@@ -1,0 +1,97 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://trawl.cloud/schemas/observation/v1alpha2.json",
+  "title": "Trawl normalized observation v1alpha2",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema_version",
+    "id",
+    "event_time",
+    "observed_at",
+    "delivery_mode",
+    "origin",
+    "source",
+    "observation_type",
+    "details"
+  ],
+  "properties": {
+    "schema_version": {"const": "trawl.observation/v1alpha2"},
+    "id": {"type": "string", "minLength": 1, "maxLength": 128},
+    "event_time": {"type": "string", "format": "date-time"},
+    "observed_at": {"type": "string", "format": "date-time"},
+    "delivery_mode": {"enum": ["Live", "Reanalysis"]},
+    "origin": {"$ref": "#/$defs/origin"},
+    "source": {"$ref": "https://trawl.cloud/schemas/observation/v1alpha1.json#/$defs/source"},
+    "observation_type": {
+      "enum": [
+        "signature",
+        "connection",
+        "dns",
+        "http",
+        "tls",
+        "certificate",
+        "file",
+        "notice",
+        "weird",
+        "cluster_flow"
+      ]
+    },
+    "flow": {"$ref": "https://trawl.cloud/schemas/observation/v1alpha1.json#/$defs/flow"},
+    "details": {"$ref": "https://trawl.cloud/schemas/observation/v1alpha1.json#/$defs/details"}
+  },
+  "$defs": {
+    "origin": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["kind"],
+      "properties": {
+        "kind": {"enum": ["NetworkTap", "AnalysisRun"]},
+        "network_tap": {"$ref": "#/$defs/networkTapOrigin"},
+        "analysis_run": {"$ref": "#/$defs/analysisRunOrigin"}
+      },
+      "oneOf": [
+        {
+          "properties": {"kind": {"const": "NetworkTap"}},
+          "required": ["network_tap"],
+          "not": {"required": ["analysis_run"]}
+        },
+        {
+          "properties": {"kind": {"const": "AnalysisRun"}},
+          "required": ["analysis_run"],
+          "not": {"required": ["network_tap"]}
+        }
+      ]
+    },
+    "networkTapOrigin": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["tap", "target"],
+      "properties": {
+        "tap": {"$ref": "https://trawl.cloud/schemas/observation/v1alpha1.json#/$defs/tap"},
+        "target": {"$ref": "https://trawl.cloud/schemas/observation/v1alpha1.json#/$defs/target"}
+      }
+    },
+    "analysisRunOrigin": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["uid", "capture_id", "content_digest"],
+      "properties": {
+        "uid": {"type": "string", "minLength": 1, "maxLength": 128},
+        "capture_id": {"type": "string", "minLength": 1, "maxLength": 128},
+        "content_digest": {"type": "string", "pattern": "^sha256:[0-9a-f]{64}$"},
+        "target": {"$ref": "https://trawl.cloud/schemas/observation/v1alpha1.json#/$defs/target"}
+      }
+    }
+  },
+  "allOf": [
+    {
+      "if": {"properties": {"origin": {"properties": {"kind": {"const": "NetworkTap"}}}}},
+      "then": {"properties": {"delivery_mode": {"const": "Live"}}}
+    },
+    {
+      "if": {"properties": {"origin": {"properties": {"kind": {"const": "AnalysisRun"}}}}},
+      "then": {"properties": {"delivery_mode": {"const": "Reanalysis"}}}
+    }
+  ]
+}

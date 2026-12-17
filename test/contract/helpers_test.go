@@ -44,6 +44,7 @@ func auditActions() []string {
 		audit.ActionCaptureJobManualCreate, audit.ActionCaptureJobPolicyCreate,
 		audit.ActionCaptureJobTransition,
 		audit.ActionArtifactDownload, audit.ActionRetentionChange, audit.ActionArtifactExpire,
+		audit.ActionDatasetRun,
 		audit.ActionPortMirrorConfigure, audit.ActionPortMirrorRevert,
 	}
 }

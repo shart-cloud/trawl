@@ -222,6 +222,32 @@ func (s *S3Store) Get(ctx context.Context, key string) ([]byte, error) {
 	return data, nil
 }
 
+// Download streams a potentially large object under the caller's context.
+// It is deliberately read-only and separate from Get, whose byte slice and
+// short metadata timeout are inappropriate for multi-gibibyte pcaps.
+func (s *S3Store) Download(ctx context.Context, key string, dst io.Writer) (ObjectInfo, error) {
+	obj, err := s.client.GetObject(ctx, s.bucket, key, minio.GetObjectOptions{})
+	if err != nil {
+		return ObjectInfo{}, sanitize.Errorf("opening object download: %v", err)
+	}
+	defer func() { _ = obj.Close() }()
+	stat, err := obj.Stat()
+	if err != nil {
+		if isNotFound(err) {
+			return ObjectInfo{}, ErrNotFound
+		}
+		return ObjectInfo{}, sanitize.Errorf("reading object download metadata: %v", err)
+	}
+	written, err := io.Copy(dst, obj)
+	if err != nil {
+		return ObjectInfo{}, sanitize.Errorf("streaming object download: %v", err)
+	}
+	if written != stat.Size {
+		return ObjectInfo{}, errors.New("streamed object length differs from metadata")
+	}
+	return objectInfoFrom(stat), nil
+}
+
 // List implements Store, returning objects in lexicographic key order.
 //
 // S3's start-after is exclusive and this contract is inclusive, so the cursor's

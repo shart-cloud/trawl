@@ -300,6 +300,15 @@ func TestValidateRejectsUnknownActionOrDecision(t *testing.T) {
 	}
 }
 
+func TestDatasetRunIsAContractedAuditAction(t *testing.T) {
+	t.Parallel()
+	rec := testRecord()
+	rec.Action = ActionDatasetRun
+	if err := rec.Validate(); err != nil {
+		t.Fatalf("dataset run action rejected: %v", err)
+	}
+}
+
 func TestValidateRequiresStableKey(t *testing.T) {
 	rec := testRecord()
 	rec.StableKey = ""

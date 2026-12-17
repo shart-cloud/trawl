@@ -210,6 +210,24 @@ func (f *Fake) Get(_ context.Context, key string) ([]byte, error) {
 	return append([]byte(nil), obj.body...), nil
 }
 
+// Download streams an object like S3Store.Download.
+func (f *Fake) Download(_ context.Context, key string, dst io.Writer) (ObjectInfo, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	obj, ok := f.objects[key]
+	if !ok {
+		return ObjectInfo{}, ErrNotFound
+	}
+	written, err := dst.Write(obj.body)
+	if err != nil {
+		return ObjectInfo{}, err
+	}
+	if written != len(obj.body) {
+		return ObjectInfo{}, io.ErrShortWrite
+	}
+	return obj.info, nil
+}
+
 // List implements Store, returning keys in lexicographic order.
 func (f *Fake) List(_ context.Context, prefix, startAt string) ([]ObjectInfo, error) {
 	f.mu.Lock()

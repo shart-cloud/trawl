@@ -77,6 +77,7 @@ data:
       - trawl-controller-manager.trawl-system.svc
       - trawl-event-worker.trawl-system.svc
       - trawl-artifact-gateway.trawl-system.svc
+      - trawl-dataset-pilot.trawl-system.svc
 
     # The listener those clients reach, served by the controller manager
     # because it is the only holder of ledger credentials (ADR-0003). The files

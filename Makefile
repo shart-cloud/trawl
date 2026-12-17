@@ -131,6 +131,12 @@ docker-build-content-init: ## Build the analyzer content-init image.
 		-t $(IMAGE_REPO)/content-init:$(VERSION) images/content-init
 	rm -f images/content-init/trawl-content
 
+.PHONY: docker-build-dataset-pilot
+docker-build-dataset-pilot: ## Build the tokenless offline dataset worker image.
+	$(CONTAINER_TOOL) build --build-arg BINARY=dataset-pilot \
+		--build-arg VERSION=$(VERSION) --build-arg COMMIT=$(COMMIT) \
+		-t $(IMAGE_REPO)/dataset-pilot:$(VERSION) .
+
 .PHONY: manifest-security
 manifest-security: ## Fail on manifests that grant more than Trawl needs.
 	hack/verify-manifests.sh

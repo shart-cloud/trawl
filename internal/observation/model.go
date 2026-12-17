@@ -273,6 +273,18 @@ type Observation struct {
 	Details Details `json:"details"`
 }
 
+// LiveTriggerEligibleAt reports whether an observation carries the exact live
+// v1alpha1 contract. Dataset v1alpha2 records are categorically ineligible even
+// if a permissive JSON decoder projects them into this older Go shape.
+//
+// Time is deliberately not used to infer delivery mode. V1alpha1 has no
+// event-time/ingest-time split, and an old Hubble redelivery must still reach
+// deduplication rather than becoming a new implicit classification rule. The
+// v1alpha2 origin and delivery-mode fields are the explicit boundary.
+func (o *Observation) LiveTriggerEligibleAt(_ time.Time) bool {
+	return o != nil && o.SchemaVersion == SchemaVersion && !o.EventTime.IsZero() && !o.ObservedAt.IsZero()
+}
+
 // TypeOf returns the observation type implied by the populated details body,
 // and whether exactly one was set.
 func (d Details) TypeOf() (ObservationType, bool) {

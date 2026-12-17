@@ -76,6 +76,7 @@ var requiredActions = []struct {
 	{"ActionArtifactDownload", audit.ActionArtifactDownload, true},
 	{"ActionRetentionChange", audit.ActionRetentionChange, true},
 	{"ActionArtifactExpire", audit.ActionArtifactExpire, true},
+	{"ActionDatasetRun", audit.ActionDatasetRun, true},
 	{"ActionPortMirrorConfigure", audit.ActionPortMirrorConfigure, true},
 	{"ActionPortMirrorRevert", audit.ActionPortMirrorRevert, true},
 }

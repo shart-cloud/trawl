@@ -67,6 +67,7 @@ const (
 	ActionArtifactDownload = "artifact.download"
 	ActionRetentionChange  = "retention.change"
 	ActionArtifactExpire   = "artifact.expire"
+	ActionDatasetRun       = "dataset.run"
 
 	// API mutations of the PortMirror resource, kept distinct from the device
 	// actions below. "Somebody asked for a mirror" and "the switch was
@@ -110,7 +111,7 @@ var validActions = []string{
 	ActionCapturePolicyCreate, ActionCapturePolicyUpdate, ActionCapturePolicyDelete,
 	ActionCapturePolicyArm, ActionCapturePolicyDisarm,
 	ActionCaptureJobManualCreate, ActionCaptureJobPolicyCreate, ActionCaptureJobTransition,
-	ActionArtifactDownload, ActionRetentionChange, ActionArtifactExpire,
+	ActionArtifactDownload, ActionRetentionChange, ActionArtifactExpire, ActionDatasetRun,
 	ActionPortMirrorCreate, ActionPortMirrorUpdate, ActionPortMirrorDelete,
 	ActionPortMirrorConfigure, ActionPortMirrorRevert,
 }

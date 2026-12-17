@@ -340,6 +340,38 @@ func only(t *testing.T, results []PolicyResult) PolicyResult {
 	return results[0]
 }
 
+func TestDatasetRecordsCannotEnterLivePolicyAccounting(t *testing.T) {
+	// This fixture deliberately uses the v1alpha1 Go shape with the v1alpha2
+	// schema marker. That is what a permissive JSON decoder would produce if a
+	// dataset record were accidentally delivered to the live Loki reader. The
+	// engine must refuse it before policy lookup, deduplication, rate accounting,
+	// audit intent, or CaptureJob creation.
+	f := newEngine(t, activeTap(), suricataPolicy())
+	for i := range 1000 {
+		obs := alert(func(obs *observation.Observation) {
+			obs.SchemaVersion = observation.SchemaVersionV1Alpha2
+			obs.ID = fmt.Sprintf("dataset-%04d", i)
+			obs.EventTime = time.Date(2011, time.August, 10, 9, 46, 53, i, time.UTC)
+			obs.ObservedAt = evaluatedAt.Add(time.Duration(i) * time.Millisecond)
+		})
+		results, err := f.engine.Evaluate(context.Background(), obs)
+		if err != nil || len(results) != 0 {
+			t.Fatalf("dataset record %d produced results=%v error=%v", i, results, err)
+		}
+	}
+	if jobs := f.jobs(t); len(jobs) != 0 {
+		t.Fatalf("dataset batch created %d capture jobs", len(jobs))
+	}
+	if len(f.audit.records) != 0 {
+		t.Fatalf("dataset batch committed %d audit records", len(f.audit.records))
+	}
+
+	results := f.evaluate(t, alert())
+	if len(results) != 1 || results[0].Outcome != OutcomeCreated {
+		t.Fatalf("current v1alpha1 alert produced %+v", results)
+	}
+}
+
 func TestAMatchingAlertCreatesOneCaptureDescribingWhyItExists(t *testing.T) {
 	// The whole point of the engine. A policy-created capture has to explain
 	// itself long after the alert has aged out of Loki (FR-032), so the job
